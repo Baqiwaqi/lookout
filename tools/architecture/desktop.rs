@@ -19,7 +19,10 @@ fn ipc_reference(source: &str) -> Option<&str> {
 #[test]
 fn desktop_logic_is_independent_of_ipc() -> io::Result<()> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src-tauri/src");
-    let mut modules = vec![source.join("conversation.rs")];
+    let mut modules = vec![
+        source.join("conversation.rs"),
+        source.join("click_confirmation.rs"),
+    ];
     for entry in source.join("speech").read_dir()? {
         let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "rs") {
