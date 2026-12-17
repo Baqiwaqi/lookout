@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Conversation } from "./conversation/Conversation";
+import { Conversation, type Answer } from "./conversation/Conversation";
 import { closeWindow, resizeWindow } from "./window.ipc";
 import "./lookout.css";
 import { SpeechModels } from "./settings/SpeechModels";
@@ -24,7 +24,7 @@ function Sidebar({ open, toggle }: { readonly open: boolean; readonly toggle: ()
         New chat
       </button>
       <h2>Conversations</h2>
-      <p>No conversations yet</p>
+      <p>Current chat</p>
       <button type="button" aria-pressed={open} onClick={toggle}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="m10 2-.8 2.6-2 .9-2.6-.7-2 3.5 1.9 1.9v3.6l-1.9 1.9 2 3.5 2.6-.7 2 .9L10 22h4l.8-2.6 2-.9 2.6.7 2-3.5-1.9-1.9v-3.6l1.9-1.9-2-3.5-2.6.7-2-.9L14 2z" />
@@ -36,13 +36,20 @@ function Sidebar({ open, toggle }: { readonly open: boolean; readonly toggle: ()
   );
 }
 
-function WindowHeader({ expanded }: { readonly expanded: boolean }) {
+function useWindowControls(expanded: boolean, hasAnswer: boolean) {
   const [error, setError] = React.useState("");
-  const sizeLabel = expanded ? "Collapse" : "Expand";
+
+  React.useEffect(() => {
+    if (hasAnswer && !panel.matches) {
+      resizeWindow(false, true).catch(() => {
+        setError("Expand to see the answer.");
+      });
+    }
+  }, [hasAnswer]);
 
   function resize() {
     setError("");
-    resizeWindow(!expanded).catch(() => {
+    resizeWindow(!expanded, hasAnswer).catch(() => {
       setError("Could not resize the window.");
     });
   }
@@ -52,6 +59,19 @@ function WindowHeader({ expanded }: { readonly expanded: boolean }) {
       setError("Could not close the window.");
     });
   }
+
+  return { error, resize, close };
+}
+
+function WindowHeader({
+  expanded,
+  hasAnswer,
+}: {
+  readonly expanded: boolean;
+  readonly hasAnswer: boolean;
+}) {
+  const { error, resize, close } = useWindowControls(expanded, hasAnswer);
+  const sizeLabel = expanded ? "Collapse" : "Expand";
 
   return (
     <header data-tauri-drag-region="">
@@ -80,14 +100,41 @@ function WindowHeader({ expanded }: { readonly expanded: boolean }) {
   );
 }
 
+function Welcome({ canDictate }: { readonly canDictate: boolean }) {
+  return (
+    <div className="welcome">
+      <img src="/lookout.svg" alt="" width="54" height="42" />
+      <h1>What can I help with?</h1>
+      <p>
+        {canDictate
+          ? "Hold F8 to dictate · Enter sends text only"
+          : "Choose a speech model in Settings to use F8."}
+      </p>
+    </div>
+  );
+}
+
+function Reply({ answer }: { readonly answer: Answer }) {
+  return (
+    <output className="answer">
+      <span>
+        {answer.usedScreen ? "Screen shared" : "Text only"} · {answer.question}
+      </span>
+      {answer.text}
+    </output>
+  );
+}
+
 export function Lookout() {
+  const [answer, setAnswer] = React.useState<Answer>();
   const library = useSpeechModels();
   const [settings, showSettings] = React.useState(false);
   const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
+  const canDictate = Boolean(library.settings?.selected) || library.settings?.external === true;
 
   return (
     <main className={expanded ? "expanded" : "compact"}>
-      <WindowHeader expanded={expanded} />
+      <WindowHeader expanded={expanded} hasAnswer={Boolean(answer)} />
       {expanded && (
         <Sidebar
           open={settings}
@@ -97,26 +144,19 @@ export function Lookout() {
         />
       )}
       <section aria-label="Conversation">
-        {expanded &&
-          (settings ? (
-            <SpeechModels
-              library={library}
-              close={() => {
-                showSettings(false);
-              }}
-            />
-          ) : (
-            <div className="welcome">
-              <img src="/lookout.svg" alt="" width="54" height="42" />
-              <h1>What can I help with?</h1>
-              <p>
-                {Boolean(library.settings?.selected) || library.settings?.external === true
-                  ? "Hold F8 to dictate · Draft only"
-                  : "Choose a speech model in Settings to use F8."}
-              </p>
-            </div>
-          ))}
-        <Conversation expanded={expanded} />
+        {expanded && settings ? (
+          <SpeechModels
+            library={library}
+            close={() => {
+              showSettings(false);
+            }}
+          />
+        ) : answer ? (
+          <Reply answer={answer} key={answer.question + answer.text} />
+        ) : (
+          expanded && <Welcome canDictate={canDictate} />
+        )}
+        <Conversation expanded={expanded} onAnswer={setAnswer} />
       </section>
     </main>
   );

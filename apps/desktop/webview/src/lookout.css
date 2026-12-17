@@ -146,15 +146,48 @@ textarea::placeholder {
   color: #b6bfbc;
 }
 
-.send:disabled {
+.send {
   color: #1b2c26;
-  background: #99f6bfad;
+  background: var(--mint);
   border-radius: 50%;
   width: 38px;
   height: 38px;
 }
 
+.send:disabled {
+  opacity: 0.6;
+}
+
+.send:hover:enabled {
+  background: #bfffd9;
+}
+
+.answer {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  padding: 14px 0;
+  scrollbar-width: thin;
+}
+
+.answer span {
+  display: block;
+  color: var(--mint);
+  margin-bottom: 6px;
+}
+
+.compact section:has(.answer) {
+  grid-template-rows: minmax(0, 1fr) 68px;
+}
+
+.compact .answer {
+  margin: 0 var(--gutter);
+  border-bottom: var(--border);
+}
+
 section {
+  min-height: 0;
   min-width: 0;
   display: grid;
 }

@@ -8,13 +8,13 @@ type Dictation = {
   released: boolean;
 };
 
-export function usePushToTalk(onTranscript: (text: string) => void) {
+export function usePushToTalk(onTranscript: (text: string) => void, disabled: boolean) {
   const active = React.useRef<Dictation | null>(null);
   const [status, setStatus] = React.useState<"idle" | "listening" | "transcribing">("idle");
   const [error, setError] = React.useState("");
 
   function press(trigger: Trigger) {
-    if (active.current) return;
+    if (disabled || active.current) return;
     setError("");
     setStatus("listening");
     const recording = startDictation((outcome) => {

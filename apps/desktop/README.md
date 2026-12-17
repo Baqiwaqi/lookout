@@ -2,8 +2,9 @@
 
 ## Run the window
 
-This build supports drafting, expanding and collapsing. Closing the window
-discards the draft. Sending, chat management and settings are disabled.
+[Set LOOKOUT_MODEL](../../README.md#ask-a-question) before starting Lookout.
+Enter sends text only. **Ask with screen** asks permission to share one
+full desktop screenshot via `gnome-screenshot` if the model requests it.
 
 Install stable Rust, Node 24 and the [Tauri prerequisites for Linux](https://v2.tauri.app/start/prerequisites/#linux).
 From the repository root, run
@@ -81,7 +82,7 @@ apps/desktop/
 
 The [native host](src-tauri/AGENTS.md) opens the window in `main.rs`.
 `conversation.rs` owns each chat's session and active turn. It calls
-[`Session::ask`](../../crates/assistant/src/session.rs) without a capture source.
+[`Session::ask`](../../crates/assistant/src/session.rs) with screen access only for the approved question.
 The [Rust architecture check](../../tools/architecture/desktop.rs) keeps
 Tauri commands and IPC references out of this module. Define commands and
 payloads in `conversation_ipc.rs` and generate `conversation.generated.ts`
