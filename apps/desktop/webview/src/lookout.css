@@ -1,7 +1,9 @@
 :root {
   color-scheme: dark;
   color: #f3f6f5;
-  font: 16px/1.45 system-ui, sans-serif;
+  font:
+    16px/1.45 system-ui,
+    sans-serif;
   --mint: #99f6bf;
   --border: 1px solid #ffffff24;
   --gutter: 22px;
@@ -26,7 +28,10 @@ main {
   background: rgb(25 32 31 / 97%);
 }
 
-header, .brand, .composer, button {
+header,
+.brand,
+.composer,
+button {
   display: flex;
   align-items: center;
 }
@@ -98,9 +103,34 @@ svg {
   margin: 0 var(--gutter);
 }
 
-textarea {
+.draft {
   min-width: 0;
   flex: 1;
+}
+
+.draft p,
+.draft output {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.draft output {
+  display: block;
+  color: var(--mint);
+}
+
+.microphone {
+  touch-action: none;
+}
+
+.microphone[aria-pressed="true"]:enabled {
+  background: var(--mint);
+  color: #1b2c26;
+}
+
+textarea {
+  display: block;
+  width: 100%;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -159,7 +189,8 @@ aside button:last-child {
   margin-top: auto;
 }
 
-h2, p {
+h2,
+p {
   font-size: 14px;
   margin: 0;
   color: #b6bfbc;
@@ -175,7 +206,8 @@ aside p {
 }
 
 .expanded section {
-  grid-template-rows: 1fr auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr) auto;
   padding: 0 var(--gutter) var(--gutter);
 }
 
