@@ -1,20 +1,22 @@
 use crate::{
     conversation_ipc::Agent,
     desktop_overlay,
-    live_screen::{DURATION, LiveScreen},
+    live_screen::{DURATION, Delivery, LiveScreen},
     screen_consent,
 };
 use gtk::{gdk, prelude::*};
+use lookout_inference::CodexTurn;
 use lookout_observation::X11Frame;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use tauri::{Manager, Window, ipc::Channel};
+use tokio::sync::mpsc;
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiveStatus {
-    Ready { seconds: u32 },
+    Ready { seconds: u32, direct: bool },
     Ended,
     Failed,
 }
@@ -29,18 +31,25 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
     let parent = window
         .gtk_window()
         .map_err(|_| "Cannot open the permission dialog.")?;
-    if !window.is_focused().unwrap_or(false) || !screen_consent::confirm_live(&parent, server) {
+    if !window.is_focused().unwrap_or(false) {
         return Ok(false);
     }
+    let Some(delivery) =
+        screen_consent::confirm_live(&parent, server, matches!(agent.inner(), Agent::Codex))
+    else {
+        return Ok(false);
+    };
     if !parent.is_mapped() {
         return Ok(false);
     }
     desktop_overlay::dismiss();
     let id = status.id();
     let start = Instant::now();
+    let (sender, queue) = mpsc::channel(1);
+    let direct = delivery == Delivery::WithQuestion;
     let mut stopped = window
         .state::<LiveScreen>()
-        .begin(id, start)
+        .begin(id, start, direct.then_some(queue))
         .ok_or("Live screen is already on.")?;
     tauri::async_runtime::spawn(async move {
         let live = window.state::<LiveScreen>();
@@ -48,7 +57,8 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
             biased;
             _ = stopped.changed() => LiveStatus::Ended,
             _ = tokio::time::sleep_until((start + DURATION).into()) => LiveStatus::Ended,
-            result = sample(&live, &status, start) => result,
+            result = sample(&live, &status, start, direct) => result,
+            _ = prepare(sender), if direct => LiveStatus::Ended,
         };
         live.stop(Some(id));
         let _ = status.send(end);
@@ -56,7 +66,22 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
     Ok(true)
 }
 
-async fn sample(live: &LiveScreen, status: &Channel<LiveStatus>, start: Instant) -> LiveStatus {
+async fn prepare(sender: mpsc::Sender<CodexTurn>) {
+    while let Ok(slot) = sender.reserve().await {
+        let warm = tokio::time::timeout(Duration::from_secs(5), CodexTurn::prepare_direct()).await;
+        slot.send(match warm {
+            Ok(Ok(turn)) => turn,
+            _ => CodexTurn::direct(),
+        });
+    }
+}
+
+async fn sample(
+    live: &LiveScreen,
+    status: &Channel<LiveStatus>,
+    start: Instant,
+    direct: bool,
+) -> LiveStatus {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -71,7 +96,7 @@ async fn sample(live: &LiveScreen, status: &Channel<LiveStatus>, start: Instant)
         }
         let seconds = u32::try_from(DURATION.as_secs().saturating_sub(start.elapsed().as_secs()))
             .unwrap_or(0);
-        if status.send(LiveStatus::Ready { seconds }).is_err() {
+        if status.send(LiveStatus::Ready { seconds, direct }).is_err() {
             return LiveStatus::Ended;
         }
     }
