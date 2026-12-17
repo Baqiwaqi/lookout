@@ -11,4 +11,9 @@ workspace = true
 tauri-build = "2"
 
 [dependencies]
+serde.workspace = true
 tauri = { version = "2", features = ["custom-protocol"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+ts-rs = "12"

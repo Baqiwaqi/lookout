@@ -19,9 +19,6 @@ before workspace Rust checks or after changing the webview.
 
 ## Planned conversation flow
 
-The [first IPC contract](conversation-ipc.md) covers one text conversation.
-Cancellation and switching chats come later.
-
 Lookout opens with the cursor in a compact text field. The latest answer
 appears above the field, ready for a follow-up. Expand the window to read
 the full conversation. The left sidebar lists chats, with New chat at the
@@ -48,9 +45,10 @@ should still refer to the PDF.
 - New chat starts a separate session. Switching chats restores that chat's
   draft and exchanges. A pending reply belongs to the chat that requested it.
 
-The host runs one turn at a time per conversation. When Stop is available,
-it targets a specific turn. The original request reports the outcome, so a
-late Stop cannot cancel the next question. If the answer arrived first, show it.
+The host runs one turn at a time per conversation. Each request identifies
+the chat and turn. Stop targets that pair. The original request reports the
+outcome, so a late Stop cannot cancel the next question. If the answer
+arrived first, show it.
 
 ## Proposed directory structure
 
