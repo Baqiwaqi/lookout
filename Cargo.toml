@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/assistant",
     "crates/inference",
+    "crates/observation",
 ]
 
 [workspace.package]
@@ -15,8 +16,11 @@ as_conversions = "deny"
 [workspace.dependencies]
 lookout-assistant = { path = "crates/assistant" }
 lookout-inference = { path = "crates/inference" }
+lookout-observation = { path = "crates/observation" }
 
 anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = "1"

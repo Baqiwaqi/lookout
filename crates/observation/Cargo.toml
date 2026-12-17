@@ -1,0 +1,14 @@
+[package]
+name = "lookout-observation"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lookout-assistant.workspace = true
+anyhow.workspace = true
+image.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "time"] }
