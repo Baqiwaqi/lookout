@@ -1,0 +1,11 @@
+{
+  "identifier": "main",
+  "description": "Move, resize and close the Lookout window.",
+  "windows": ["main"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-center",
+    "core:window:allow-close"
+  ]
+}

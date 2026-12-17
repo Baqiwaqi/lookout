@@ -5,3 +5,5 @@
 /marked.png
 
 node_modules/
+/apps/desktop/webview/dist/
+/apps/desktop/src-tauri/gen/
