@@ -1,10 +1,10 @@
 import { isBuiltin } from "node:module";
 import { dirname, resolve, sep } from "node:path";
-import { definePlugin, defineRule, type ESTree } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "@oxlint/plugins";
 
 const root = dirname(import.meta.dirname) + sep;
 
-const webviewImports = defineRule({
+export const webviewImports = defineRule({
   create(context) {
     const directory = dirname(context.filename);
     const ipc = context.filename.endsWith(".ipc.ts");
@@ -42,9 +42,4 @@ const webviewImports = defineRule({
       },
     };
   },
-});
-
-export default definePlugin({
-  meta: { name: "lookout" },
-  rules: { "webview-imports": webviewImports },
 });

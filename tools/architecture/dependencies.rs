@@ -59,7 +59,7 @@ const PACKAGES: &[PackageRules] = &[
     PackageRules {
         directory: "tools/architecture",
         dependencies: &[],
-        dev_dependencies: &["serde_json"],
+        dev_dependencies: &["ra-ap-rustc_lexer", "serde_json"],
     },
 ];
 

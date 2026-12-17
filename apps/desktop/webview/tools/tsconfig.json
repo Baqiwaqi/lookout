@@ -1,4 +1,7 @@
 {
   "extends": "../tsconfig.json",
-  "compilerOptions": { "types": ["node"] }
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  }
 }

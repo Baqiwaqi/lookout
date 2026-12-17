@@ -104,6 +104,8 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
+The [Rust architecture check](tools/architecture/no_comments.rs) and [webview Oxlint rule](apps/desktop/webview/tools/no-comments.ts) reject line, block and documentation comments. Both allow comment markers inside strings. Run `cargo test --locked -p lookout-architecture --test no_comments` to check Rust comments alone.
+
 Clippy rejects Rust `as` casts. The webview uses Node 24 and npm. Oxlint runs the [strict preset](apps/desktop/webview/oxlint.strict.json), checks TypeScript types and rejects casts. Warnings fail the build.
 
 ```sh

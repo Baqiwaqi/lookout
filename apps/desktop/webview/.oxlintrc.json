@@ -9,8 +9,10 @@
     "respectEslintDisableDirectives": false
   },
   "ignorePatterns": ["dist/**"],
-  "jsPlugins": ["./tools/webview-imports.ts"],
+  "jsPlugins": ["./tools/oxlint.ts"],
   "rules": {
+    "no-inline-comments": "off",
+    "lookout/no-comments": "error",
     "lookout/webview-imports": "error"
   },
   "overrides": [
@@ -19,7 +21,7 @@
       "rules": { "typescript/prefer-readonly-parameter-types": "off" }
     },
     {
-      "files": ["tools/webview-imports.ts", "tools/oxlint.test.ts"],
+      "files": ["tools/webview-imports.ts", "tools/oxlint.ts", "tools/oxlint.test.ts"],
       "rules": { "lookout/webview-imports": "off" }
     }
   ]

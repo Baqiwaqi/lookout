@@ -11,5 +11,10 @@ workspace = true
 name = "dependencies"
 path = "dependencies.rs"
 
+[[test]]
+name = "no_comments"
+path = "no_comments.rs"
+
 [dev-dependencies]
+ra-ap-rustc_lexer = "0.191"
 serde_json.workspace = true
