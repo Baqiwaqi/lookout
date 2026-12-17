@@ -10,3 +10,5 @@ Use the [module map](README.md#find-the-right-module) to place new code. Name fi
 Review the dependency direction before editing the [allowlist](tools/architecture/dependencies.rs). Run `cargo test --locked -p lookout-architecture` after dependency changes.
 
 Test with fake adapters, generated images and a loopback server. Run the relevant [checks](README.md#checks) before submitting changes.
+
+Keep README edits brief and limit them to changes in setup or usage.
