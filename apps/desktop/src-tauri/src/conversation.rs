@@ -1,4 +1,4 @@
-use lookout::{Capture, Model, Reply, Session, TurnEvent};
+use lookout::{Capture, Frame, Model, Point, Reply, Session, TurnEvent};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
@@ -18,11 +18,30 @@ pub(crate) struct Turn {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct Marker {
+    pub preview: String,
+    pub point: Point,
+    pub frame_size: (u32, u32),
+}
+
+impl Marker {
+    fn new(frame: Frame, point: Point) -> Option<Self> {
+        let frame_size = (frame.width, frame.height);
+        let preview = lookout_observation::marked_preview(frame, &point).ok()?;
+        Some(Self {
+            preview,
+            point,
+            frame_size,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
     Answer {
         text: String,
         used_screen: bool,
-        marker: Option<String>,
+        marker: Option<Marker>,
     },
     Cancelled,
     CaptureFailed,
@@ -81,7 +100,7 @@ impl Turn {
                 Ok(Reply::Highlight { frame, point, text }) => Outcome::Answer {
                     text,
                     used_screen,
-                    marker: lookout_observation::marked_preview(frame, &point).ok(),
+                    marker: Marker::new(frame, point),
                 },
                 Err(_) if capturing => Outcome::CaptureFailed,
                 Err(_) => Outcome::RequestFailed,
@@ -158,8 +177,9 @@ mod tests {
             .await;
         assert!(matches!(
             outcome,
-            Outcome::Answer {text, used_screen: true, marker: Some(png)}
-                if text == "Top right" && png.starts_with("iVBOR")
+            Outcome::Answer {text, used_screen: true, marker: Some(marker)}
+                if text == "Top right" && marker.preview.starts_with("iVBOR")
+                    && marker.point == Point { x: 2, y: 3 } && marker.frame_size == (900, 560)
         ));
         assert_eq!(screen.0.load(Ordering::Relaxed), 1);
 
