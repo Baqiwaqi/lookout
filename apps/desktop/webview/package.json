@@ -4,12 +4,22 @@
   "type": "module",
   "scripts": {
     "lint": "oxlint --config .oxlintrc.json .",
-    "test": "node --test"
+    "test": "node --test",
+    "build": "vite build",
+    "desktop": "npm run build && cargo run --locked -p lookout-desktop"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.98.0",
     "@types/node": "24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "oxlint": "1.98.0",
-    "oxlint-tsgolint": "7.0.2009"
+    "oxlint-tsgolint": "7.0.2009",
+    "vite": "^8.4.4"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

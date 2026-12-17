@@ -1,4 +1,20 @@
-# Desktop conversation design
+# Lookout desktop
+
+## Run the window
+
+Install stable Rust, Node 24 and the [Tauri prerequisites for Linux](https://v2.tauri.app/start/prerequisites/#linux).
+From the repository root, run
+
+```sh
+cd apps/desktop/webview
+npm ci --ignore-scripts
+npm run desktop
+```
+
+The host embeds the built webview. Run `npm run build` in the same directory
+before workspace Rust checks or after changing the webview.
+
+## Conversation design
 
 Lookout opens with the cursor in a compact text field. The latest answer
 appears above the field, ready for a follow-up. Expand the window to read

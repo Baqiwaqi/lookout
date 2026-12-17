@@ -1,0 +1,21 @@
+{
+  "productName": "Lookout",
+  "identifier": "com.baqiwaqi.lookout",
+  "build": {
+    "frontendDist": "../webview/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Lookout",
+        "width": 600,
+        "height": 120,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"
+    }
+  }
+}
