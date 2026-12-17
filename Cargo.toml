@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/cli",
     "crates/assistant",
     "crates/inference",
     "crates/observation",
@@ -19,6 +20,7 @@ lookout-inference = { path = "crates/inference" }
 lookout-observation = { path = "crates/observation" }
 
 anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

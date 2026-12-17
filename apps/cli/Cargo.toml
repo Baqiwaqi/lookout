@@ -1,0 +1,24 @@
+[package]
+name = "lookout-cli"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "lookout"
+path = "src/main.rs"
+
+[dependencies]
+lookout-assistant.workspace = true
+lookout-inference.workspace = true
+lookout-observation.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "signal", "sync"] }
+
+[dev-dependencies]
+image.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
