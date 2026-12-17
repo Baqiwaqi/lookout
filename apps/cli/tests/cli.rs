@@ -1,4 +1,5 @@
 use image::RgbImage;
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -9,11 +10,20 @@ use std::{
 };
 
 fn fixture<const N: usize>(decisions: [Value; N]) -> (Command, Receiver<Value>) {
+    scripted_server(decisions.map(Response::Decision))
+}
+
+enum Response {
+    Decision(Value),
+    WaitForDisconnect,
+}
+
+fn scripted_server<const N: usize>(responses: [Response; N]) -> (Command, Receiver<Value>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", server.local_addr().unwrap());
     let (sender, requests) = mpsc::channel();
     std::thread::spawn(move || {
-        for decision in decisions {
+        for response in responses {
             let (mut socket, _) = server.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -33,6 +43,10 @@ fn fixture<const N: usize>(decisions: [Value; N]) -> (Command, Receiver<Value>) 
             reader.read_exact(&mut buf).unwrap();
             let mut body: Value = serde_json::from_slice(&buf).unwrap();
             sender.send(body["messages"].take()).unwrap();
+            let Response::Decision(decision) = response else {
+                assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+                continue;
+            };
             let response =
                 json!({"choices":[{"message":{"content":decision.to_string()}}]}).to_string();
             write!(
@@ -50,6 +64,24 @@ fn fixture<const N: usize>(decisions: [Value; N]) -> (Command, Receiver<Value>) 
         .env("NO_PROXY", "*")
         .args(["--base-url", &url, "--model", "fixture"]);
     (command, requests)
+}
+
+#[cfg(target_os = "linux")]
+fn interactive_chat(command: &mut Command) -> (std::process::Child, std::fs::File) {
+    use rustix::pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt};
+
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+    let terminal = openpt(flags).unwrap();
+    unlockpt(&terminal).unwrap();
+    let input = ioctl_tiocgptpeer(&terminal, flags).unwrap();
+    let child = command
+        .arg("--chat")
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    (child, terminal.into())
 }
 
 fn chat(command: &mut Command, lines: &str) -> Output {
@@ -185,4 +217,100 @@ fn chat_accepts_stdin_only_and_clears_history_before_the_next_request() {
     );
     assert_eq!(messages[3].as_array().unwrap().len(), 2);
     assert_eq!(messages[3][1]["content"][0]["text"], "new");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupting_an_image_question_keeps_history_and_expires_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    RgbImage::new(80, 80).save(&input).unwrap();
+    let (mut command, requests) = scripted_server([
+        Response::Decision(json!({"action":"answer","text":"remembered"})),
+        Response::Decision(json!({"action":"observe"})),
+        Response::WaitForDisconnect,
+        Response::Decision(json!({"action":"answer","text":"continued"})),
+    ]);
+    let (child, mut terminal) = interactive_chat(command.args(["--progress", "first"]));
+    writeln!(terminal, "/image \"{}\" where?", input.display()).unwrap();
+    let next = || requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(next()[1]["content"][0]["text"], "first");
+    assert_eq!(next()[3]["content"][0]["text"], "where?");
+    assert_eq!(next()[3]["content"][1]["type"], "image_url");
+    kill_process(Pid::from_child(&child), Signal::INT).unwrap();
+    writeln!(terminal, "follow up\n/quit").unwrap();
+
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"remembered\ncontinued\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.matches("Turn cancelled").count(), 1);
+    assert!(stderr.contains("Turn cancelled\nYou> "), "{stderr}");
+    let follow_up = next();
+    assert!(
+        follow_up[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("No image access")
+    );
+    assert_eq!(
+        &follow_up.as_array().unwrap()[1..],
+        &[
+            json!({"role":"user","content":"first"}),
+            json!({"role":"assistant","content":"remembered"}),
+            json!({"role":"user","content":[{"type":"text","text":"follow up"}]}),
+        ]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_and_subsequent_questions_can_be_cancelled_without_progress() {
+    let (mut command, requests) = scripted_server([
+        Response::WaitForDisconnect,
+        Response::WaitForDisconnect,
+        Response::Decision(json!({"action":"answer","text":"done"})),
+    ]);
+    let (child, mut terminal) = interactive_chat(command.arg("opening"));
+    for next in ["second", "third"] {
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(request.as_array().unwrap().len(), 2);
+        kill_process(Pid::from_child(&child), Signal::INT).unwrap();
+        writeln!(terminal, "{next}").unwrap();
+    }
+    writeln!(terminal, "/quit").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"done\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.matches("Turn cancelled").count(), 2);
+    assert!(!stderr.contains("Starting turn"));
+}
+
+#[test]
+fn interrupt_exits_single_question_and_piped_chat() {
+    for argument in ["first", "--chat"] {
+        let (mut command, requests) = scripted_server([Response::WaitForDisconnect]);
+        let mut child = command
+            .arg(argument)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if argument == "--chat" {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"first\nsecond\n")
+                .unwrap();
+        }
+        requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        kill_process(Pid::from_child(&child), Signal::INT).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"Error: Cancelled\n");
+    }
 }

@@ -638,6 +638,7 @@ dependencies = [
  "lookout-assistant",
  "lookout-inference",
  "lookout-observation",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",

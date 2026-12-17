@@ -40,7 +40,7 @@ const PACKAGES: &[PackageRules] = &[
             "clap",
             "tokio",
         ],
-        dev_dependencies: &["image", "serde_json", "tempfile"],
+        dev_dependencies: &["image", "rustix", "serde_json", "tempfile"],
     },
     PackageRules {
         directory: "evaluations/runner",

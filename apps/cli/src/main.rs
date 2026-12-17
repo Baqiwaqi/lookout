@@ -10,7 +10,10 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
-use tokio::sync::mpsc;
+use tokio::{
+    signal::unix::{Signal, SignalKind, signal},
+    sync::mpsc,
+};
 
 #[derive(Parser)]
 #[command(about = "Ask a read-only desktop assistant a question")]
@@ -107,7 +110,35 @@ fn spawn_stdin_reader() -> mpsc::Receiver<io::Result<String>> {
     receiver
 }
 
-async fn run(args: Args) -> Result<()> {
+async fn wait_for_ctrl_c(interrupts: &mut Signal) {
+    interrupts.recv().await;
+    if io::stderr().is_terminal() {
+        eprintln!();
+    }
+}
+
+async fn wait_for_reply(
+    turn: impl Future<Output = Result<Reply>>,
+    interrupts: &mut Signal,
+    interactive: bool,
+) -> Result<Option<Reply>> {
+    tokio::select! {
+        biased;
+        () = wait_for_ctrl_c(interrupts) => {
+            if !interactive {
+                anyhow::bail!("Cancelled");
+            }
+            Ok(None)
+        }
+        reply = turn => reply.map(Some),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let interactive = args.chat && io::stdin().is_terminal();
     let model = Chat::new(
         &args.base_url,
         args.model,
@@ -115,7 +146,7 @@ async fn run(args: Args) -> Result<()> {
     )?;
     let mut session = Session::default();
     let progress = |event| {
-        if args.progress {
+        if args.progress || (interactive && event == TurnEvent::Cancelled) {
             show_progress(event);
         }
     };
@@ -125,16 +156,15 @@ async fn run(args: Args) -> Result<()> {
         } else {
             args.image.map(Source::File)
         };
-        let reply = session
-            .ask(&model, source.as_ref(), &question, progress)
-            .await?;
-        display_reply(reply, args.output.as_deref())?;
+        let turn = session.ask(&model, source.as_ref(), &question, progress);
+        if let Some(reply) = wait_for_reply(turn, &mut interrupts, interactive).await? {
+            display_reply(reply, args.output.as_deref())?;
+        }
     }
     if !args.chat {
         return Ok(());
     }
 
-    let interactive = io::stdin().is_terminal();
     if interactive {
         eprintln!("Type /help for commands. Questions are text-only by default.");
     }
@@ -143,9 +173,12 @@ async fn run(args: Args) -> Result<()> {
         if interactive {
             eprint!("You> ");
         }
-        let Some(line) = lines.recv().await else {
-            break;
+        let line = tokio::select! {
+            biased;
+            () = wait_for_ctrl_c(&mut interrupts) => anyhow::bail!("Cancelled"),
+            line = lines.recv() => line,
         };
+        let Some(line) = line else { break };
         let line = line?;
         let result = match chat_input::parse(&line, interactive) {
             Ok(ChatInput::Empty) => continue,
@@ -162,32 +195,19 @@ async fn run(args: Args) -> Result<()> {
                 continue;
             }
             Ok(ChatInput::Ask { question, source }) => {
-                session
-                    .ask(&model, source.as_ref(), question, progress)
-                    .await
+                let turn = session.ask(&model, source.as_ref(), question, progress);
+                wait_for_reply(turn, &mut interrupts, interactive).await
             }
             Err(error) => Err(error),
         };
         match result {
-            Ok(reply) => display_reply(reply, None)?,
+            Ok(Some(reply)) => display_reply(reply, None)?,
+            Ok(None) => continue,
             Err(error) if interactive => eprintln!("Error: {error:#}"),
             Err(error) => return Err(error),
         }
     }
     Ok(())
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let args = Args::parse();
-    tokio::select! {
-        biased;
-        signal = tokio::signal::ctrl_c() => {
-            signal?;
-            anyhow::bail!("Cancelled")
-        }
-        result = run(args) => result,
-    }
 }
 
 #[cfg(test)]
