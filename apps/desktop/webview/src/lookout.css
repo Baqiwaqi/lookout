@@ -52,6 +52,13 @@ header {
   pointer-events: none;
 }
 
+.agent {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--mint);
+}
+
 button {
   background: transparent;
   color: inherit;

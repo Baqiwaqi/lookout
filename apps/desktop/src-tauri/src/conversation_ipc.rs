@@ -2,7 +2,7 @@ use crate::{
     conversation::{Conversation, Outcome},
     screen_consent,
 };
-use lookout_inference::Chat;
+use lookout_inference::{Chat, CodexTurn};
 use lookout_observation::Source;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -19,6 +19,7 @@ pub struct AskRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskOutcome {
+    Delta { text: String },
     Answer { text: String, used_screen: bool },
     Cancelled,
     Error { code: AskErrorCode },
@@ -31,6 +32,7 @@ pub enum AskErrorCode {
     EmptyQuestion,
     Busy,
     ModelNotConfigured,
+    CodexFailed,
     CaptureFailed,
     RequestFailed,
 }
@@ -47,6 +49,42 @@ impl From<Outcome> for AskOutcome {
                 code: AskErrorCode::RequestFailed,
             },
         }
+    }
+}
+
+pub enum Agent {
+    Codex,
+    Chat { server: String, model: Chat },
+    Unconfigured,
+}
+
+impl Agent {
+    pub fn configured() -> Self {
+        match env::var("LOOKOUT_AGENT").as_deref() {
+            Ok("codex") => return Self::Codex,
+            Ok("chat") | Err(env::VarError::NotPresent) => {}
+            _ => return Self::Unconfigured,
+        }
+        let Ok(name) = env::var("LOOKOUT_MODEL") else {
+            return Self::Unconfigured;
+        };
+        let server =
+            env::var("LOOKOUT_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".into());
+        if !name.trim().is_empty()
+            && let Ok(model) = Chat::new(&server, name, env::var("LOOKOUT_API_KEY").ok())
+        {
+            return Self::Chat { server, model };
+        }
+        Self::Unconfigured
+    }
+}
+
+#[tauri::command]
+pub fn agent_name(agent: tauri::State<'_, Agent>) -> &'static str {
+    match agent.inner() {
+        Agent::Codex => "Codex · OpenAI",
+        Agent::Chat { .. } => "Chat",
+        Agent::Unconfigured => "No model",
     }
 }
 
@@ -72,16 +110,11 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
     if request.question.trim().is_empty() {
         return fail(AskErrorCode::EmptyQuestion);
     }
-    let Some(name) = env::var("LOOKOUT_MODEL")
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-    else {
-        return fail(AskErrorCode::ModelNotConfigured);
-    };
-    let server =
-        env::var("LOOKOUT_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".into());
-    let Ok(model) = Chat::new(&server, name, env::var("LOOKOUT_API_KEY").ok()) else {
-        return fail(AskErrorCode::RequestFailed);
+    let agent = window.state::<Agent>();
+    let server = match agent.inner() {
+        Agent::Codex => "OpenAI via Codex",
+        Agent::Chat { server, .. } => server.as_str(),
+        Agent::Unconfigured => return fail(AskErrorCode::ModelNotConfigured),
     };
     let Some(turn) = window.state::<Conversation>().start(outcome.id()) else {
         return fail(AskErrorCode::Busy);
@@ -90,7 +123,7 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
         window.is_focused().unwrap_or(false)
             && window
                 .gtk_window()
-                .is_ok_and(|parent| screen_consent::confirm(&parent, &server))
+                .is_ok_and(|parent| screen_consent::confirm(&parent, server))
     }) {
         Ok(source) => source,
         Err(cancelled) => {
@@ -100,8 +133,28 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
         }
     };
     tauri::async_runtime::spawn(async move {
-        let reply = turn.ask(&model, source.as_ref(), &request.question).await;
-        let _ = outcome.send(reply.into());
+        let reply = match window.state::<Agent>().inner() {
+            Agent::Codex => {
+                let stream = outcome.clone();
+                let codex = CodexTurn::new(move |delta| {
+                    let _ = stream.send(AskOutcome::Delta {
+                        text: delta.to_owned(),
+                    });
+                });
+                match turn.ask(&codex, source.as_ref(), &request.question).await {
+                    Outcome::RequestFailed => AskOutcome::Error {
+                        code: AskErrorCode::CodexFailed,
+                    },
+                    reply => reply.into(),
+                }
+            }
+            Agent::Chat { model, .. } => turn
+                .ask(model, source.as_ref(), &request.question)
+                .await
+                .into(),
+            Agent::Unconfigured => unreachable!(),
+        };
+        let _ = outcome.send(reply);
     });
 }
 

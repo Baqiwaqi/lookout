@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Conversation, type Answer } from "./conversation/Conversation";
+import { agentName } from "./conversation/conversation.ipc";
 import { closeWindow, resizeWindow } from "./window.ipc";
 import "./lookout.css";
 import { SpeechModels } from "./settings/SpeechModels";
@@ -39,9 +40,12 @@ function Sidebar({ open, toggle }: { readonly open: boolean; readonly toggle: ()
 function useWindowControls(expanded: boolean, hasAnswer: boolean) {
   const [error, setError] = React.useState("");
 
+  const previous = React.useRef(hasAnswer);
   React.useEffect(() => {
-    if (hasAnswer && !panel.matches) {
-      resizeWindow(false, true).catch(() => {
+    const changed = previous.current !== hasAnswer;
+    previous.current = hasAnswer;
+    if (changed && !panel.matches) {
+      resizeWindow(false, hasAnswer).catch(() => {
         setError("Expand to see the answer.");
       });
     }
@@ -63,6 +67,18 @@ function useWindowControls(expanded: boolean, hasAnswer: boolean) {
   return { error, resize, close };
 }
 
+function AgentName() {
+  const [name, setName] = React.useState("");
+  React.useEffect(() => {
+    agentName()
+      .then(setName)
+      .catch(() => {
+        setName("Unknown agent");
+      });
+  }, []);
+  return <span className="agent">{name}</span>;
+}
+
 function WindowHeader({
   expanded,
   hasAnswer,
@@ -78,6 +94,7 @@ function WindowHeader({
       <div className="brand">
         <img src="/lookout.svg" alt="" width="34" height="27" />
         Lookout
+        <AgentName />
       </div>
       {error && <span role="alert">{error}</span>}
       <button type="button" aria-label={sizeLabel} title={sizeLabel} onClick={resize}>
@@ -125,8 +142,17 @@ function Reply({ answer }: { readonly answer: Answer }) {
   );
 }
 
-export function Lookout() {
+function useReplies() {
+  const [preview, setPreview] = React.useState("");
   const [answer, setAnswer] = React.useState<Answer>();
+  function onDelta(delta: string | null) {
+    setPreview((current) => (delta === null ? "" : current + delta));
+  }
+  return { preview, answer, onDelta, onAnswer: setAnswer };
+}
+
+export function Lookout() {
+  const { preview, answer, onDelta, onAnswer } = useReplies();
   const library = useSpeechModels();
   const [settings, showSettings] = React.useState(false);
   const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
@@ -134,7 +160,7 @@ export function Lookout() {
 
   return (
     <main className={expanded ? "expanded" : "compact"}>
-      <WindowHeader expanded={expanded} hasAnswer={Boolean(answer)} />
+      <WindowHeader expanded={expanded} hasAnswer={Boolean(answer ?? preview)} />
       {expanded && (
         <Sidebar
           open={settings}
@@ -151,12 +177,16 @@ export function Lookout() {
               showSettings(false);
             }}
           />
+        ) : preview ? (
+          <output className="answer" aria-live="off">
+            {preview}
+          </output>
         ) : answer ? (
           <Reply answer={answer} key={answer.question + answer.text} />
         ) : (
           expanded && <Welcome canDictate={canDictate} />
         )}
-        <Conversation expanded={expanded} onAnswer={setAnswer} />
+        <Conversation expanded={expanded} onAnswer={onAnswer} onDelta={onDelta} />
       </section>
     </main>
   );

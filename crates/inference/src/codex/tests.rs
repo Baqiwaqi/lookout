@@ -1,0 +1,179 @@
+use super::*;
+use std::{fs, sync::Arc};
+use tokio::process::Command;
+
+const SCREEN: &str = r#"{"method":"item/tool/call","id":"request","params":{"threadId":"t","turnId":"u","tool":"observe_screen","arguments":{}}}"#;
+const FINAL: &str = r#"{"method":"item/started","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","phase":"final_answer","id":"a"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"old","itemId":"a","delta":"stale"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"u","itemId":"a","delta":"Done"}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","phase":"final_answer","id":"a","text":"Done"}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#;
+
+fn fake_server(status: &str, events: &str, after_image: &str, log: &std::path::Path) -> AppServer {
+    let mut command = Command::new("sh");
+    command.args(["-ec", r#"
+        read_request() { IFS= read -r line && printf '%s\n' "$line" >> "$1"; }
+        read_request "$1"
+        echo '{"id":1,"result":{}}'
+        read_request "$1"
+        read_request "$1"
+        echo '{"id":2,"result":{"config":{"mcp_servers":{"extra":{"command":"mock"}}}}}'
+        read_request "$1"
+        echo '{"id":3,"result":{"thread":{"id":"t","ephemeral":true},"modelProvider":"openai","approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}}}'
+        read_request "$1"
+        printf '{"id":4,"result":{"data":[{"runtimeStatus":"%s"}],"nextCursor":null}}\n' "$4"
+        read_request "$1"
+        echo '{"id":5,"result":{"turn":{"id":"u"}}}'
+        printf '%s\n' "$2"
+        read_request "$1"
+        echo '{"id":6,"result":{"turnId":"u"}}'
+        read_request "$1"
+        printf '%s\n' "$3"
+        read_request "$1"
+    "#, "fake-codex"]).arg(log).arg(events).arg(after_image).arg(status);
+    AppServer::spawn(command).unwrap()
+}
+
+async fn fixture(
+    screen: bool,
+    events: &str,
+    after_image: &str,
+    log: &std::path::Path,
+) -> ActiveTurn {
+    ActiveTurn::start(
+        fake_server("disabled", events, after_image, log),
+        &[],
+        "Which file?",
+        screen,
+    )
+    .await
+    .unwrap()
+}
+
+fn requests(log: &std::path::Path) -> Vec<Value> {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn returns_the_frame_only_to_the_requesting_turn_and_streams_its_answer() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = fixture(true, SCREEN, FINAL, log.path()).await;
+    let stream = Arc::new(Mutex::new(String::new()));
+    let output = stream.clone();
+    let codex = CodexTurn::new(move |chunk| output.lock().unwrap().push_str(chunk));
+    assert!(matches!(
+        codex.listen(turn, true).await.unwrap(),
+        Decision::Observe
+    ));
+    let frame = Frame {
+        width: 1,
+        height: 1,
+        png: vec![1, 2, 3],
+    };
+    let answer = codex
+        .decide(&[], "Which file?", View::Observed(&frame))
+        .await
+        .unwrap();
+    assert!(matches!(answer, Decision::Answer(text) if text == "Done"));
+    assert_eq!(*stream.lock().unwrap(), "Done");
+    assert!(
+        codex
+            .decide(&[], "Again", View::Observed(&frame))
+            .await
+            .is_err()
+    );
+    let sent = requests(log.path());
+    assert_eq!(
+        sent[3]["params"]["dynamicTools"][0]["name"],
+        "observe_screen"
+    );
+    assert_eq!(sent[3]["params"]["environments"], json!([]));
+    assert_eq!(sent[3]["params"]["ephemeral"], true);
+    assert_eq!(sent[6]["method"], "turn/steer");
+    assert_eq!(sent[6]["params"]["expectedTurnId"], "u");
+    assert_eq!(
+        sent[6]["params"]["input"][0]["url"],
+        "data:image/png;base64,AQID"
+    );
+    assert_eq!(sent[7]["id"], "request");
+}
+
+#[tokio::test]
+async fn rejects_unapproved_or_unrelated_requests() {
+    for (available, event) in [
+        (false, SCREEN.to_owned()),
+        (true, SCREEN.replace("observe_screen", "click")),
+        (true, SCREEN.replace("\"u\"", "\"wrong\"")),
+        (true, SCREEN.replace("{}", r#"{"path":"file"}"#)),
+    ] {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let turn = fixture(available, &event, FINAL, log.path()).await;
+        let codex = CodexTurn::new(|_| panic!());
+        assert!(codex.listen(turn, available).await.is_err());
+        let sent = requests(log.path());
+        assert_eq!(sent.len(), 6);
+        if !available {
+            assert!(sent[3]["params"].get("dynamicTools").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_turn_cannot_commit_a_partial_answer() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = fixture(
+        false,
+        &FINAL.replace("\"completed\"", "\"failed\""),
+        FINAL,
+        log.path(),
+    )
+    .await;
+    let codex = CodexTurn::new(|_| {});
+    assert!(codex.listen(turn, false).await.is_err());
+}
+
+#[tokio::test]
+async fn refuses_a_second_screen_request_in_the_same_turn() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = fixture(true, SCREEN, SCREEN, log.path()).await;
+    let codex = CodexTurn::new(|_| panic!());
+    assert!(matches!(
+        codex.listen(turn, true).await.unwrap(),
+        Decision::Observe
+    ));
+    let frame = Frame {
+        width: 1,
+        height: 1,
+        png: vec![1, 2, 3],
+    };
+    let result = codex
+        .decide(&[], "Which file?", View::Observed(&frame))
+        .await;
+    assert!(result.is_err());
+    let sent = requests(log.path());
+    assert_eq!(
+        sent.iter().filter(|m| m["method"] == "turn/steer").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let server = fake_server("connected", FINAL, FINAL, log.path());
+    assert!(
+        ActiveTurn::start(server, &[], "Which file?", true)
+            .await
+            .is_err()
+    );
+    let sent = requests(log.path());
+    assert_eq!(
+        sent[3]["params"]["config"]["mcp_servers"]["extra"],
+        json!({"enabled": false})
+    );
+    assert!(sent.iter().all(|m| m["method"] != "turn/start"));
+}

@@ -2,7 +2,9 @@
 
 ## Run the window
 
-[Set LOOKOUT_MODEL](../../README.md#ask-a-question) before starting Lookout.
+For Codex, run `codex login` and set `LOOKOUT_AGENT=codex`. Lookout sends
+questions and approved screenshots to OpenAI. For a Chat Completions server,
+[set LOOKOUT_MODEL](../../README.md#ask-a-question) instead.
 Enter sends text only. **Ask with screen** asks permission to share one
 full desktop screenshot via `gnome-screenshot` if the model requests it.
 

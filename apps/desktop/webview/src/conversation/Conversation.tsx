@@ -6,7 +6,8 @@ import type { AskErrorCode } from "./conversation.generated";
 const errors: Record<AskErrorCode, string> = {
   empty_question: "Enter a question.",
   busy: "Wait for the current answer.",
-  model_not_configured: "Set LOOKOUT_MODEL and restart Lookout.",
+  model_not_configured: "Set LOOKOUT_AGENT=codex or LOOKOUT_MODEL.",
+  codex_failed: "Check Codex and run codex login if needed.",
   capture_failed: "Capture failed. Check gnome-screenshot.",
   request_failed: "Lookout could not get a valid reply.",
 };
@@ -19,6 +20,7 @@ export type Answer = {
 
 type Props = {
   readonly expanded: boolean;
+  readonly onDelta: (delta: string | null) => void;
   readonly onAnswer: (answer: Answer) => void;
 };
 
@@ -42,7 +44,7 @@ function useDraft(pending: boolean) {
   return { question, draft, setDraft, voice, edit, error: voice.error || error, setError };
 }
 
-function useQuestion(onAnswer: Props["onAnswer"]) {
+function useQuestion({ onAnswer, onDelta }: Props) {
   const active = React.useRef<ReturnType<typeof ask> | null>(null);
   const [pending, setPending] = React.useState(false);
   const field = useDraft(pending);
@@ -56,6 +58,11 @@ function useQuestion(onAnswer: Props["onAnswer"]) {
     setPending(true);
     const stop = ask({ question: draft }, screen, (result) => {
       if (active.current !== stop) return;
+      if (result.kind === "delta") {
+        onDelta(result.text);
+        return;
+      }
+      onDelta(null);
       active.current = null;
       setPending(false);
       if (result.kind === "error") setError(errors[result.code]);
@@ -128,8 +135,8 @@ type Key = Readonly<Pick<React.KeyboardEvent, "key" | "shiftKey" | "repeat" | "p
   readonly nativeEvent: Readonly<Pick<KeyboardEvent, "isComposing">>;
 };
 
-export function Conversation({ expanded, onAnswer }: Props) {
-  const turn = useQuestion(onAnswer);
+export function Conversation(props: Props) {
+  const turn = useQuestion(props);
   const { question, pending } = turn;
   const cancel = React.useEffectEvent(turn.cancel);
   React.useEffect(() => {
@@ -166,7 +173,7 @@ export function Conversation({ expanded, onAnswer }: Props) {
           ref={question}
           aria-label="Question"
           placeholder="Ask Lookout…"
-          rows={expanded ? 3 : 1}
+          rows={props.expanded ? 3 : 1}
           value={turn.draft}
           readOnly={pending}
           onChange={turn.edit}
