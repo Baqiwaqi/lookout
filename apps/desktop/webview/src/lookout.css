@@ -103,9 +103,34 @@ svg {
   margin: 0 var(--gutter);
 }
 
-textarea {
+.draft {
   min-width: 0;
   flex: 1;
+}
+
+.draft p,
+.draft output {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.draft output {
+  display: block;
+  color: var(--mint);
+}
+
+.microphone {
+  touch-action: none;
+}
+
+.microphone[aria-pressed="true"]:enabled {
+  background: var(--mint);
+  color: #1b2c26;
+}
+
+textarea {
+  display: block;
+  width: 100%;
   background: transparent;
   color: inherit;
   font: inherit;
