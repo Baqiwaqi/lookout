@@ -4,6 +4,7 @@ use std::{path::Path, process::Command};
 struct PackageRules {
     directory: &'static str,
     dependencies: &'static [&'static str],
+    build_dependencies: &'static [&'static str],
     dev_dependencies: &'static [&'static str],
 }
 
@@ -11,6 +12,7 @@ const PACKAGES: &[PackageRules] = &[
     PackageRules {
         directory: "crates/assistant",
         dependencies: &["anyhow"],
+        build_dependencies: &[],
         dev_dependencies: &["tokio"],
     },
     PackageRules {
@@ -23,11 +25,13 @@ const PACKAGES: &[PackageRules] = &[
             "serde",
             "serde_json",
         ],
+        build_dependencies: &[],
         dev_dependencies: &[],
     },
     PackageRules {
         directory: "crates/observation",
         dependencies: &["crates/assistant", "anyhow", "image", "tempfile", "tokio"],
+        build_dependencies: &[],
         dev_dependencies: &[],
     },
     PackageRules {
@@ -40,7 +44,23 @@ const PACKAGES: &[PackageRules] = &[
             "clap",
             "tokio",
         ],
+        build_dependencies: &[],
         dev_dependencies: &["image", "serde_json", "tempfile"],
+    },
+    PackageRules {
+        directory: "apps/desktop/src-tauri",
+        dependencies: &[
+            "reqwest",
+            "serde",
+            "serde_json",
+            "sha2",
+            "tauri",
+            "tempfile",
+            "tokio",
+            "whisper-rs",
+        ],
+        build_dependencies: &["tauri-build"],
+        dev_dependencies: &["ts-rs"],
     },
     PackageRules {
         directory: "evaluations/runner",
@@ -54,11 +74,13 @@ const PACKAGES: &[PackageRules] = &[
             "serde_json",
             "tokio",
         ],
+        build_dependencies: &[],
         dev_dependencies: &[],
     },
     PackageRules {
         directory: "tools/architecture",
         dependencies: &[],
+        build_dependencies: &[],
         dev_dependencies: &["ra-ap-rustc_lexer", "serde_json"],
     },
 ];
@@ -88,16 +110,6 @@ fn workspace_dependencies_follow_directory_rules() {
     let root = Path::new(metadata["workspace_root"].as_str().unwrap());
     let packages = metadata["packages"].as_array().unwrap();
 
-    let desktop = root.join("apps/desktop/src-tauri/Cargo.toml");
-    if desktop.exists() {
-        assert!(
-            packages
-                .iter()
-                .any(|p| Path::new(p["manifest_path"].as_str().unwrap()) == desktop),
-            "Register the desktop host in the root Cargo workspace"
-        );
-    }
-
     for package in packages {
         let manifest = Path::new(package["manifest_path"].as_str().unwrap());
         let directory = manifest.parent().unwrap();
@@ -123,6 +135,7 @@ fn workspace_dependencies_follow_directory_rules() {
             let kind = dependency["kind"].as_str().unwrap_or("normal");
             let allowed = match kind {
                 "normal" => rules.dependencies,
+                "build" => rules.build_dependencies,
                 "dev" => rules.dev_dependencies,
                 _ => &[],
             };

@@ -11,7 +11,10 @@ export const noComments = defineRule({
       Program() {
         for (const comment of context.sourceCode.getAllComments()) {
           if (comment.type === "Shebang") continue;
-          context.report({ node: comment, message: "Remove the comment and express the intent in code." });
+          context.report({
+            node: comment,
+            message: "Remove the comment and express the intent in code.",
+          });
         }
       },
     };

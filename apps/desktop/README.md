@@ -1,11 +1,31 @@
-# Desktop conversation design
+# Lookout desktop
+
+## Run the window
+
+This build supports drafting, expanding and collapsing. Closing the window
+discards the draft. Sending, chat management and settings are disabled.
+
+Install stable Rust, Node 24 and the [Tauri prerequisites for Linux](https://v2.tauri.app/start/prerequisites/#linux).
+From the repository root, run
+
+```sh
+cd apps/desktop/webview
+npm ci --ignore-scripts
+npm run prepare
+npm run desktop
+```
+
+The host embeds the built webview. Run `npm run build` in the same directory
+before workspace Rust checks or after changing the webview.
+
+## Planned conversation flow
 
 Lookout opens with the cursor in a compact text field. The latest answer
 appears above the field, ready for a follow-up. Expand the window to read
 the full conversation. The left sidebar lists chats, with New chat at the
 top and Settings at the bottom.
 
-## What survives a change of view
+### What survives a change of view
 
 Expanding and collapsing resize one window. The same conversation stays
 mounted, including its draft, cursor position and any pending reply. Opening
@@ -16,7 +36,7 @@ is answering. The answer should appear once. Collapse the panel halfway
 through typing “Where does it go?” The draft should survive and the follow-up
 should still refer to the PDF.
 
-## Asking a question
+### Asking a question
 
 - Enter sends a nonblank question. Shift+Enter inserts a line break.
 - While waiting, the field shows the submitted text and Send becomes Stop.
@@ -41,11 +61,13 @@ apps/desktop/
 ├── src-tauri/
 │   ├── capabilities/main.json
 │   └── src/
-│       ├── lib.rs
+│       ├── main.rs
 │       ├── conversation.rs
 │       └── conversation_ipc.rs
 └── webview/src/
+    ├── main.tsx
     ├── Lookout.tsx
+    ├── lookout.css
     ├── window.ipc.ts
     ├── conversation/
     │   ├── Conversation.tsx
@@ -57,7 +79,7 @@ apps/desktop/
         └── Settings.tsx
 ```
 
-The [native host](src-tauri/AGENTS.md) wires the window and model in `lib.rs`.
+The [native host](src-tauri/AGENTS.md) opens the window in `main.rs`.
 `conversation.rs` owns each chat's session and active turn. It calls
 [`Session::ask`](../../crates/assistant/src/session.rs) without a capture source.
 The [Rust architecture check](../../tools/architecture/desktop.rs) keeps

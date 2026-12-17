@@ -1,0 +1,158 @@
+aside button[aria-pressed="true"] {
+  color: var(--mint);
+  background: #99f6bf12;
+}
+
+.speech-models {
+  overflow: auto;
+  padding: 0 6px 18px 0;
+  margin-bottom: 14px;
+  font-size: 14px;
+  scrollbar-width: thin;
+}
+
+.speech-heading,
+.language,
+.language div,
+.model-search,
+.model-actions,
+.model-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.speech-heading,
+.language {
+  justify-content: space-between;
+}
+
+.speech-heading h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.speech-models button {
+  width: auto;
+  padding: 0 9px;
+}
+
+.speech-heading button,
+.selected,
+.speech-models .install:enabled,
+.download-cancel {
+  color: var(--mint);
+}
+
+.language {
+  margin: 16px 0;
+}
+
+.language div,
+.model-search {
+  background: #ffffff06;
+  border: var(--border);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 0;
+}
+
+.language button {
+  height: 28px;
+  font-size: 13px;
+}
+
+.language button[aria-pressed="true"] {
+  background: var(--mint);
+  color: #17241d;
+}
+
+.model-search {
+  flex-wrap: nowrap;
+  padding: 9px 12px;
+  gap: 10px;
+  color: #bac6be;
+  margin-bottom: 12px;
+}
+
+.model-search:focus-within {
+  border-color: var(--mint);
+}
+
+.model-search input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  outline: 0;
+}
+
+.speech-models svg {
+  width: 18px;
+  height: 18px;
+}
+
+.speech-models h2 {
+  margin: 18px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.speech-models ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.speech-models li {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 4px 14px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: var(--border);
+}
+
+.model-name span {
+  font-size: 11px;
+  color: var(--mint);
+  background: #99f6bf12;
+  padding: 2px 7px;
+  border-radius: 8px;
+}
+
+.model-size {
+  color: #b6bfbc;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
+.model-actions button {
+  color: #b6bfbc;
+}
+
+.model-actions .remove {
+  color: #ffbeb1;
+}
+
+.speech-models progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 4px;
+  accent-color: var(--mint);
+}
+
+@media (max-width: 670px) {
+  .speech-models li {
+    grid-template-columns: 1fr auto;
+  }
+
+  .model-name {
+    grid-column: 1 / -1;
+  }
+}
