@@ -1,0 +1,7 @@
+/target
+
+.env
+.env.*
+/marked.png
+
+node_modules/

@@ -1,0 +1,16 @@
+[package]
+name = "lookout-assistant"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "lookout"
+
+[dependencies]
+anyhow.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
