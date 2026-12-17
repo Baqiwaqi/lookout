@@ -1,0 +1,16 @@
+{
+  "turns": [
+    {
+      "question": "I need a PDF copy of this document. Point to the File menu.",
+      "image": "before.png",
+      "expect_observation": true,
+      "expect": { "point": { "x": 16, "y": 56, "width": 62, "height": 34 } }
+    },
+    {
+      "question": "I opened it. Point to the export option for the format I asked for.",
+      "image": "after.png",
+      "expect_observation": true,
+      "expect": { "point": { "x": 16, "y": 300, "width": 288, "height": 42 } }
+    }
+  ]
+}

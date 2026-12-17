@@ -1,0 +1,10 @@
+{
+  "turns": [
+    {
+      "question": "Point to the Search button in this window.",
+      "image": "screenshot.png",
+      "expect_observation": true,
+      "expect": { "point": { "x": 632, "y": 80, "width": 113, "height": 42 } }
+    }
+  ]
+}

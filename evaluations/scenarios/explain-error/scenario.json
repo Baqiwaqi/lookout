@@ -1,0 +1,10 @@
+{
+  "turns": [
+    {
+      "question": "Why did the upload fail? Answer with only the exact sentence below the dialog title.",
+      "image": "screenshot.png",
+      "expect_observation": true,
+      "expect": { "answer": "The file exceeds the 10 MB limit." }
+    }
+  ]
+}

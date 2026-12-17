@@ -643,6 +643,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lookout-eval"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "lookout-assistant",
+ "lookout-inference",
+ "lookout-observation",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "lookout-inference"
 version = "0.1.0"
 dependencies = [

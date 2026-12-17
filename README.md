@@ -62,6 +62,7 @@ History excludes images and coordinates. A reply or highlight label may contain 
 | [apps/cli](apps/cli/src/main.rs) | Handles flags, [chat commands](apps/cli/src/chat_input.rs), consent and terminal output. |
 | [apps/desktop/webview](apps/desktop/webview/.oxlintrc.json) | Oxlint restricts Tauri imports to `*.ipc.ts` files. |
 | [apps/desktop/src-tauri](apps/desktop/src-tauri/AGENTS.md) | The native desktop host will go here. |
+| [evaluations/runner](evaluations/runner/src/main.rs) | Runs [scenarios](evaluations/scenarios) through the assistant and [scores replies](evaluations/runner/src/report.rs). |
 
 The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies. The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
 
@@ -74,6 +75,24 @@ Each turn allows at most two model calls and one observation. Both calls receive
 The callback receives `Started`, `AskingModel` before each request and `Capturing` before capture. The last event is `Completed`, `Failed` or `Cancelled`. Drop the pending future to cancel. Events carry no conversation content.
 
 Draw `Reply::Highlight` on its own frame. Screen input uses a separate coordinate system. Any future support for clicks or typing needs user approval, a fresh check of the target and cancellation tests.
+
+## Evaluate a model
+
+Run `cargo run --locked -p lookout-eval` to validate the scenarios, generated PNGs and target bounds offline. The runner never captures your desktop.
+
+To send the questions and any images the model requests to your configured server, set `LOOKOUT_MODEL` and run the following command.
+
+```sh
+cargo run --locked -p lookout-eval -- --live
+```
+
+Each scenario starts a fresh session. In [export-document](evaluations/scenarios/export-document/scenario.json), the first question asks for a PDF. The second image shows the open File menu. The follow-up refers to the earlier format, so the model needs both the conversation and the new image to find the right row.
+
+A turn passes when both the reply and the decision to request an image match expectations. Even the [general question](evaluations/scenarios/general-question/scenario.json) offers an image so the runner can catch unnecessary requests. Any failed turn fails its scenario and gives the run a nonzero exit code.
+
+The report counts point hits, matching answers, correct observation decisions and valid replies separately. A point on Delete when asked for Search is a valid reply that misses its target. Turn latency includes model calls and any requested image processing.
+
+To add a case, copy [find-search](evaluations/scenarios/find-search) into a new directory under `evaluations/scenarios`. Give each turn a PNG filename and set `expect_observation`. Use `expect.point` for a target rectangle in scaled pixels, measured from the top left. Use `expect.answer` for an exact text match after trimming surrounding whitespace.
 
 ## Checks
 

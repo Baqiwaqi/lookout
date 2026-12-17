@@ -5,8 +5,10 @@ members = [
     "crates/assistant",
     "crates/inference",
     "crates/observation",
+    "evaluations/runner",
     "tools/architecture",
 ]
+default-members = ["apps/cli", "crates/*", "tools/*"]
 
 [workspace.package]
 version = "0.1.0"

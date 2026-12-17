@@ -1,0 +1,10 @@
+{
+  "turns": [
+    {
+      "question": "Point to the Print button in this window. If it isn't visible, answer exactly 'Not visible'.",
+      "image": "screenshot.png",
+      "expect_observation": true,
+      "expect": { "answer": "Not visible" }
+    }
+  ]
+}

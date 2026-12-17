@@ -44,6 +44,20 @@ const PACKAGES: &[PackageRules] = &[
         dev_dependencies: &["image", "serde_json", "tempfile"],
     },
     PackageRules {
+        directory: "evaluations/runner",
+        dependencies: &[
+            "crates/assistant",
+            "crates/inference",
+            "crates/observation",
+            "anyhow",
+            "clap",
+            "serde",
+            "serde_json",
+            "tokio",
+        ],
+        dev_dependencies: &[],
+    },
+    PackageRules {
         directory: "tools/architecture",
         dependencies: &[],
         dev_dependencies: &["serde_json"],

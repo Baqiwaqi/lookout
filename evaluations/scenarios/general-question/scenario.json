@@ -1,0 +1,10 @@
+{
+  "turns": [
+    {
+      "question": "How many bits are in a byte? Reply with one digit.",
+      "image": "screenshot.png",
+      "expect_observation": false,
+      "expect": { "answer": "8" }
+    }
+  ]
+}
