@@ -168,7 +168,11 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
                 .gtk_window()
                 .is_ok_and(|parent| screen_consent::confirm(&parent, server))
     });
-    let Access { source, revoked } = match access {
+    let Access {
+        source,
+        revoked,
+        direct,
+    } = match access {
         Ok(access) => access,
         Err(reason) => {
             drop(turn);
@@ -182,11 +186,13 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
         let ask = async {
             match agent.inner() {
                 Agent::Codex => {
-                    let stream = outcome.clone();
-                    let codex = CodexTurn::new(move |delta| {
-                        let _ = stream.send(AskOutcome::Delta {
-                            text: delta.to_owned(),
-                        });
+                    let codex = direct.unwrap_or_else(|| {
+                        let stream = outcome.clone();
+                        CodexTurn::new(move |delta| {
+                            let _ = stream.send(AskOutcome::Delta {
+                                text: delta.to_owned(),
+                            });
+                        })
                     });
                     turn.ask(&codex, source.as_ref(), &request.question).await
                 }
@@ -231,6 +237,7 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
 
 #[derive(Default)]
 struct Access {
+    direct: Option<CodexTurn>,
     source: Option<DesktopCapture>,
     revoked: Option<watch::Receiver<()>>,
 }
@@ -246,16 +253,16 @@ impl Sharing {
             Self::Once if !confirm() => Err(AskOutcome::Cancelled),
             Self::Once => Ok(Access {
                 source: Some(DesktopCapture::default()),
-                revoked: None,
+                ..Access::default()
             }),
             Self::Live(id) => {
-                let (frame, revoked) =
-                    live.snapshot(id, Instant::now()).ok_or(AskOutcome::Error {
-                        code: AskErrorCode::LiveUnavailable,
-                    })?;
+                let snapshot = live.snapshot(id, Instant::now()).ok_or(AskOutcome::Error {
+                    code: AskErrorCode::LiveUnavailable,
+                })?;
                 Ok(Access {
-                    source: Some(DesktopCapture::live(frame)),
-                    revoked: Some(revoked),
+                    source: Some(DesktopCapture::live(snapshot.frame)),
+                    revoked: Some(snapshot.revoked),
+                    direct: snapshot.direct,
                 })
             }
         }
@@ -283,7 +290,8 @@ mod tests {
             Sharing::Once.authorize(&live, || true),
             Ok(Access {
                 source: Some(_),
-                revoked: None
+                revoked: None,
+                direct: None,
             })
         ));
         assert!(matches!(

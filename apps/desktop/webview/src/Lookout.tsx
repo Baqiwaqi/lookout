@@ -210,10 +210,11 @@ export function Lookout() {
         ) : answer ? (
           <Reply answer={answer} dismiss={dismiss} key={answer.question + answer.text} />
         ) : (
-          expanded && <Welcome live={live.id !== null} canDictate={canDictate} />
+          expanded && <Welcome live={live.ready !== undefined} canDictate={canDictate} />
         )}
         <Conversation
-          liveId={live.id}
+          liveId={live.ready?.id ?? null}
+          direct={live.ready?.direct ?? false}
           liveError={live.error}
           expanded={expanded}
           onAnswer={onAnswer}

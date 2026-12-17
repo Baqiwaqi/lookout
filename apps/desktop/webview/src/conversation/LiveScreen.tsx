@@ -4,7 +4,8 @@ import type { LiveStatus } from "./conversation.generated";
 
 export function useLiveScreen() {
   const active = React.useRef<number | null>(null);
-  const [ready, setReady] = React.useState<{ id: number; seconds: number }>();
+  const [ready, setReady] =
+    React.useState<Readonly<{ id: number; seconds: number; direct: boolean }>>();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
 
@@ -21,7 +22,7 @@ export function useLiveScreen() {
     const session = startLive((status: Readonly<LiveStatus>) => {
       if (active.current !== session.id) return;
       if (status.kind === "ready") {
-        setReady({ id: session.id, seconds: status.seconds });
+        setReady({ id: session.id, seconds: status.seconds, direct: status.direct });
         setBusy(false);
       } else {
         finish(status.kind === "failed" ? "Live screen stopped. Capture failed." : "");
@@ -46,14 +47,13 @@ export function useLiveScreen() {
     });
   }
 
-  return { id: ready?.id ?? null, seconds: ready?.seconds ?? null, busy, error, start, stop };
+  return { ready, busy, error, start, stop };
 }
 
 export type Live = Readonly<ReturnType<typeof useLiveScreen>>;
 
 export function LiveScreen({ live }: { readonly live: Live }) {
-  const { seconds } = live;
-  if (seconds === null) {
+  if (!live.ready) {
     return (
       <button
         type="button"
@@ -70,6 +70,7 @@ export function LiveScreen({ live }: { readonly live: Live }) {
       </button>
     );
   }
+  const { seconds } = live.ready;
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return (
     <button

@@ -4,4 +4,4 @@ export type AskOutcome = { "kind": "delta", text: string, } | { "kind": "answer"
 
 export type AskErrorCode = "empty_question" | "busy" | "model_not_configured" | "codex_failed" | "capture_failed" | "live_unavailable" | "request_failed";
 
-export type LiveStatus = { "kind": "ready", seconds: number, } | { "kind": "ended" } | { "kind": "failed" };
+export type LiveStatus = { "kind": "ready", seconds: number, direct: boolean, } | { "kind": "ended" } | { "kind": "failed" };

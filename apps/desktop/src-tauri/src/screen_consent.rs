@@ -1,28 +1,50 @@
+use crate::live_screen::Delivery;
 use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
 
 pub(crate) fn confirm(parent: &gtk::ApplicationWindow, server: &str) -> bool {
-    prompt(
+    let dialog = prompt(
         parent,
         "Share your entire desktop for this question?",
         &format!(
             "If the model requests it, Lookout will send one screenshot to {server}. It may include other windows and notifications."
         ),
-        "Share once",
-    )
+    );
+    dialog.add_button("Share once", ResponseType::Accept);
+    response(dialog) == ResponseType::Accept
 }
 
-pub(crate) fn confirm_live(parent: &gtk::ApplicationWindow, server: &str) -> bool {
-    prompt(
+pub(crate) fn confirm_live(
+    parent: &gtk::ApplicationWindow,
+    server: &str,
+    codex: bool,
+) -> Option<Delivery> {
+    let options = if codex {
+        "On request sends an image only if Codex asks. For a faster reply, Send with Enter attaches one image to every question you send with Enter or the arrow."
+    } else {
+        "Enter lets the model request one image per question."
+    };
+    let dialog = prompt(
         parent,
         "Start Live screen for 10 minutes?",
         &format!(
-            "Lookout captures your entire desktop about once a second, including other windows and notifications. It keeps the latest image in memory.\n\nEnter lets {server} request one image per question. Ctrl+Enter sends text only. You can stop sharing at any time."
+            "Lookout captures your entire desktop about once a second, including other windows and notifications. Only the latest image is available to {server}.\n\n{options}\n\nCtrl+Enter sends text only. You can stop sharing at any time."
         ),
-        "Start sharing",
-    )
+    );
+    dialog.add_button(
+        if codex { "On request" } else { "Start sharing" },
+        ResponseType::Accept,
+    );
+    if codex {
+        dialog.add_button("Send with Enter", ResponseType::Yes);
+    }
+    match response(dialog) {
+        ResponseType::Yes if codex => Some(Delivery::WithQuestion),
+        ResponseType::Accept => Some(Delivery::OnRequest),
+        _ => None,
+    }
 }
 
-fn prompt(parent: &gtk::ApplicationWindow, title: &str, description: &str, accept: &str) -> bool {
+fn prompt(parent: &gtk::ApplicationWindow, title: &str, description: &str) -> MessageDialog {
     let dialog = MessageDialog::new(
         Some(parent),
         DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
@@ -31,12 +53,13 @@ fn prompt(parent: &gtk::ApplicationWindow, title: &str, description: &str, accep
         title,
     );
     dialog.format_secondary_text(Some(description));
-    dialog.add_buttons(&[
-        ("Cancel", ResponseType::Cancel),
-        (accept, ResponseType::Accept),
-    ]);
+    dialog.add_button("Cancel", ResponseType::Cancel);
+    dialog
+}
+
+fn response(dialog: MessageDialog) -> ResponseType {
     dialog.set_default_response(ResponseType::Cancel);
     let response = dialog.run();
     dialog.close();
-    response == ResponseType::Accept
+    response
 }

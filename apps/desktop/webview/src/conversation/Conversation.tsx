@@ -21,6 +21,7 @@ export type Answer = {
 };
 
 type Props = {
+  readonly direct: boolean;
   readonly liveId: number | null;
   readonly liveError: string;
   readonly expanded: boolean;
@@ -166,6 +167,12 @@ function useEscape(action: () => void) {
   }, []);
 }
 
+function screenHint(direct: boolean) {
+  return direct
+    ? "Enter sends screen · Ctrl+Enter text only"
+    : "Enter with screen · Ctrl+Enter text only";
+}
+
 export function Conversation(props: Props) {
   const turn = useQuestion(props);
   const { question, pending } = turn;
@@ -192,11 +199,7 @@ export function Conversation(props: Props) {
         {error && <p role="alert">{error}</p>}
         <output>
           {pending && "Asking… Esc to stop"}
-          {live &&
-            !pending &&
-            !error &&
-            turn.voice.status === "idle" &&
-            "Enter with screen · Ctrl+Enter text only"}
+          {live && !pending && !error && turn.voice.status === "idle" && screenHint(props.direct)}
           {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
           {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}
         </output>
