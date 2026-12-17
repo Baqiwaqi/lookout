@@ -1,13 +1,19 @@
 import { isBuiltin } from "node:module";
-import { dirname, resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
 const root = dirname(import.meta.dirname) + sep;
+
+function inFeature(path: string, feature: string) {
+  return (path + sep).includes(`${sep}src${sep}${feature}${sep}`);
+}
 
 export const webviewImports = defineRule({
   create(context) {
     const directory = dirname(context.filename);
     const ipc = context.filename.endsWith(".ipc.ts");
+    const state = /^conversationState\.[jt]sx?$/u.test(basename(context.filename));
+    const settings = inFeature(directory, "settings");
 
     function check(node: ESTree.Node | null | undefined) {
       if (node === null || node === undefined) return;
@@ -16,11 +22,17 @@ export const webviewImports = defineRule({
         return;
       }
 
-      const id = node.value;
+      const id = node.value.replace(/[?#].*$/u, "");
       if (id.startsWith("@tauri-apps/") && !ipc) {
         context.report({ node, message: "Call Tauri from a *.ipc.ts module." });
       }
+      if (state && (/^react(?:-dom)?(?:\/|$)/u.test(id) || /\.ipc(?:\.[jt]s)?$/u.test(id))) {
+        context.report({ node, message: "Keep React and IPC out of conversation state." });
+      }
       const path = resolve(directory, id);
+      if (settings && inFeature(path, "conversation")) {
+        context.report({ node, message: "Compose settings and conversations in Lookout.tsx." });
+      }
       const outside = id.startsWith(".") &&
         (!path.startsWith(root) || path.startsWith(import.meta.dirname + sep));
       if (outside || isBuiltin(id) || /^(file:|\/)/u.test(id) || id.split("/").includes("src-tauri")) {

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 function lint(files: Readonly<Record<string, string>>) {
   const directory = mkdtempSync("fixtures-");
   try {
     for (const [file, contents] of Object.entries(files)) {
-      writeFileSync(join(directory, file), contents);
+      const path = join(directory, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, contents);
     }
     const result = spawnSync(process.execPath, [
       "node_modules/oxlint/bin/oxlint", "--config", ".oxlintrc.json", "--format", "unix", directory,
@@ -20,19 +22,63 @@ function lint(files: Readonly<Record<string, string>>) {
   }
 }
 
-await test("UI code can consume the local IPC interface and generated types", () => {
+function expectRejectedImports(file: string, imports: readonly string[]) {
+  const result = lint({ [file]: imports.join("\n") });
+  assert.equal(result.status, 1, result.output);
+  const violations = result.output.split("\n").filter(line => line.includes("lookout(webview-imports)"));
+  for (const index of imports.keys()) {
+    assert.ok(violations.some(line => line.includes(`${file}:${index + 1}:`)), result.output);
+  }
+}
+
+await test("the window can compose settings and conversations using local IPC and generated types", () => {
   const result = lint({
+    "src/Lookout.tsx": `
+      import { question } from "./conversation/Conversation";
+      import { settings } from "./settings/Settings";
+      export const windowContent = { question, settings };
+    `,
+    "src/settings/Settings.tsx": 'export { settings } from "./settings.ipc";',
+    "src/settings/settings.ipc.ts": "export const settings = true;",
     "tauri.d.ts": 'declare module "@tauri-apps/api/core" { export function invoke(): Promise<string>; }',
-    "assistant.ipc.ts": 'import { invoke } from "@tauri-apps/api/core"; export const ask = () => invoke();',
-    "bindings.generated.ts": "export type Reply = string;",
-    "Chat.tsx": `
-      import { ask } from "./assistant.ipc";
-      import type { Reply } from "./bindings.generated";
-      export const question: Promise<Reply> = ask();
+    "src/conversation/conversation.ipc.ts": `
+      import { invoke } from "@tauri-apps/api/core";
+      export const ask = () => invoke();
+    `,
+    "src/conversation/conversation.generated.ts": "export type Reply = string;",
+    "src/conversation/conversationState.ts": `
+      import type { Reply } from "./conversation.generated";
+      export type PendingReply = Promise<Reply>;
+    `,
+    "src/conversation/Conversation.tsx": `
+      import { ask } from "./conversation.ipc";
+      import type { PendingReply } from "./conversationState";
+      export const question: PendingReply = ask();
       export const options = { chat: true } satisfies { chat: boolean };
     `,
   });
   assert.equal(result.status, 0, result.output);
+});
+
+await test("conversation state cannot use React or IPC", () => {
+  expectRejectedImports("src/conversation/conversationState.ts", [
+    'import { useState } from "react";',
+    'import type { Root } from "react-dom/client";',
+    'export * from "react/jsx-runtime";',
+    'import("@tauri-apps/api/core");',
+    'import("./conversation.ipc");',
+    'require("../window.ipc.ts");',
+    'export * from "./conversation.ipc.js?raw";',
+  ]);
+});
+
+await test("settings cannot import conversation internals", () => {
+  expectRejectedImports("src/settings/panels/appearance.ts", [
+    'import type { ChatId } from "../../conversation/conversation.generated";',
+    'export * from "../../conversation";',
+    'type Draft = import("../../conversation/./conversationState").Draft;',
+    'import("../../conversation/conversation.ipc");',
+  ]);
 });
 
 await test("UI code cannot import Tauri, even for types", () => {
@@ -46,7 +92,7 @@ await test("UI code cannot import Tauri, even for types", () => {
 });
 
 await test("IPC modules cannot import native sources or Node APIs", () => {
-  const examples = [
+  expectRejectedImports("assistant.ipc.ts", [
     'import type { Reply } from "../../src-tauri/reply";',
     'export * from "../../src-tauri/types";',
     'type Reply = import("../../src-tauri/types").Reply;',
@@ -56,11 +102,7 @@ await test("IPC modules cannot import native sources or Node APIs", () => {
     'import(nativeModule);',
     'import { readFile } from "node:fs";',
     'require("../../src-tauri/commands");',
-  ];
-  const result = lint({ "assistant.ipc.ts": examples.join("\n") });
-  assert.equal(result.status, 1, result.output);
-  const violations = result.output.split("\n").filter(line => line.includes("lookout(webview-imports)"));
-  assert.equal(violations.length, examples.length, result.output);
+  ]);
 });
 
 await test("the strict preset rejects explicit any, unhandled promises and type errors", () => {

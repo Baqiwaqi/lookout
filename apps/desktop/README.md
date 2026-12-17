@@ -50,6 +50,7 @@ apps/desktop/
     ├── conversation/
     │   ├── Conversation.tsx
     │   ├── ConversationList.tsx
+    │   ├── conversationState.ts
     │   ├── conversation.ipc.ts
     │   └── conversation.generated.ts
     └── settings/
@@ -64,10 +65,14 @@ Tauri commands and IPC references out of this module. Define commands and
 payloads in `conversation_ipc.rs` and generate `conversation.generated.ts`
 from those payloads.
 
-In the [webview](webview/AGENTS.md), `Lookout.tsx` controls layout and
-selection. `conversation/` owns drafts and visible exchanges keyed by chat.
-Only [`*.ipc.ts`](webview/tools/webview-imports.ts) modules call Tauri.
-Generate `conversation.generated.ts` from the Rust payloads.
+In the [webview](webview/AGENTS.md), `Lookout.tsx` brings together the
+conversation, chat list and settings. `conversationState.ts` tracks drafts,
+pending turns and visible exchanges by chat. When a reply arrives, match
+its chat and turn IDs even if the user has switched chats.
+
+[Oxlint](webview/tools/webview-imports.ts) restricts Tauri imports to
+`*.ipc.ts`, keeps React and IPC imports out of `conversationState.ts` and
+blocks imports from `settings/` into `conversation/`.
 
 The first conversation runs in memory. Whether to save chats across restarts
 remains open.
