@@ -6,7 +6,7 @@
     "prepare": "cd ../../.. && husky",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "format:staged": "lint-staged --cwd .",
+    "format:staged": "oxfmt --check --no-error-on-unmatched-pattern",
     "lint": "oxlint --config .oxlintrc.json .",
     "test": "node --test",
     "build": "vite build",
@@ -29,8 +29,5 @@
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "vite": "^8.4.4"
-  },
-  "lint-staged": {
-    "*": "oxfmt --check --no-error-on-unmatched-pattern"
   }
 }
