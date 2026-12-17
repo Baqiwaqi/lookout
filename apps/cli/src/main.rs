@@ -15,14 +15,17 @@ use tokio::sync::mpsc;
 #[derive(Parser)]
 #[command(about = "Ask a read-only desktop assistant a question")]
 struct Args {
-    /// Opening question (required unless --chat is used)
-    #[arg(required_unless_present = "chat")]
+    #[arg(
+        required_unless_present = "chat",
+        help = "Opening question (required unless --chat is used)"
+    )]
     question: Option<String>,
-    /// Ask follow-ups. In a terminal, use /screen or /image for one turn and /help for commands
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Ask follow-ups. In a terminal, use /screen or /image for one turn and /help for commands"
+    )]
     chat: bool,
-    /// Show turn progress on stderr
-    #[arg(long)]
+    #[arg(long, help = "Show turn progress on stderr")]
     progress: bool,
     #[arg(
         long,
@@ -32,14 +35,24 @@ struct Args {
     base_url: String,
     #[arg(long, env = "LOOKOUT_MODEL")]
     model: String,
-    /// Allow one full desktop capture for the command-line question only
-    #[arg(long, conflicts_with = "image", requires = "question")]
+    #[arg(
+        long,
+        conflicts_with = "image",
+        requires = "question",
+        help = "Allow one full desktop capture for the command-line question only"
+    )]
     screen: bool,
-    /// Allow the model to inspect this PNG for the command-line question only
-    #[arg(long, requires = "question")]
+    #[arg(
+        long,
+        requires = "question",
+        help = "Allow the model to inspect this PNG for the command-line question only"
+    )]
     image: Option<PathBuf>,
-    /// Save a marked PNG if the model points to something (never overwrites)
-    #[arg(long, requires = "question")]
+    #[arg(
+        long,
+        requires = "question",
+        help = "Save a marked PNG if the model points to something (never overwrites)"
+    )]
     output: Option<PathBuf>,
 }
 
@@ -82,8 +95,7 @@ fn show_progress(event: TurnEvent) {
     eprintln!("{message}");
 }
 
-fn input_lines() -> mpsc::Receiver<io::Result<String>> {
-    // A blocked stdin read must not hold up runtime shutdown on Ctrl+C.
+fn spawn_stdin_reader() -> mpsc::Receiver<io::Result<String>> {
     let (sender, receiver) = mpsc::channel(1);
     std::thread::spawn(move || {
         for line in io::stdin().lines() {
@@ -126,7 +138,7 @@ async fn run(args: Args) -> Result<()> {
     if interactive {
         eprintln!("Type /help for commands. Questions are text-only by default.");
     }
-    let mut lines = input_lines();
+    let mut lines = spawn_stdin_reader();
     loop {
         if interactive {
             eprint!("You> ");

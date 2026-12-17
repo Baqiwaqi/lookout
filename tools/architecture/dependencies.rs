@@ -7,7 +7,6 @@ struct PackageRules {
     dev_dependencies: &'static [&'static str],
 }
 
-// Local dependencies are identified by directory, external ones by Cargo package name.
 const PACKAGES: &[PackageRules] = &[
     PackageRules {
         directory: "crates/assistant",

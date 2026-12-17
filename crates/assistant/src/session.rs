@@ -4,12 +4,12 @@ use anyhow::Result;
 const MAX_EXCHANGES: usize = 8;
 const MAX_HISTORY_BYTES: usize = 16 * 1024;
 
-struct Progress<F: FnMut(TurnEvent)> {
+struct TurnEventGuard<F: FnMut(TurnEvent)> {
     emit: F,
     finished: bool,
 }
 
-impl<F: FnMut(TurnEvent)> Drop for Progress<F> {
+impl<F: FnMut(TurnEvent)> Drop for TurnEventGuard<F> {
     fn drop(&mut self) {
         if !self.finished {
             (self.emit)(TurnEvent::Cancelled);
@@ -17,7 +17,6 @@ impl<F: FnMut(TurnEvent)> Drop for Progress<F> {
     }
 }
 
-/// A bounded suffix of completed exchanges. Each turn needs its own capture grant.
 #[derive(Default)]
 pub struct Session {
     history: Vec<Exchange>,
@@ -28,8 +27,6 @@ impl Session {
         &self.history
     }
 
-    /// Once polled, emits Started and exactly one of Completed, Failed or Cancelled.
-    /// Dropping the pending future cancels the turn without changing history.
     pub async fn ask(
         &mut self,
         model: &impl Model,
@@ -38,7 +35,7 @@ impl Session {
         mut on_event: impl FnMut(TurnEvent),
     ) -> Result<Reply> {
         on_event(TurnEvent::Started);
-        let mut progress = Progress {
+        let mut progress = TurnEventGuard {
             emit: on_event,
             finished: false,
         };

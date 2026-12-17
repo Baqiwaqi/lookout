@@ -13,8 +13,10 @@ use std::{process::ExitCode, time::Instant};
 #[derive(Parser)]
 #[command(about = "Validate Lookout scenarios offline or evaluate a model with --live")]
 struct Args {
-    /// Send scenario questions and requested fixture images to the configured model
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Send scenario questions and requested fixture images to the configured model"
+    )]
     live: bool,
     #[arg(long, env = "LOOKOUT_MODEL", required_if_eq("live", "true"))]
     model: Option<String>,

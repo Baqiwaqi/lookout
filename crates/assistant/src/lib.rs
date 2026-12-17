@@ -1,4 +1,3 @@
-//! Read-only assistant contracts shared by hosts and adapters.
 mod session;
 mod turn;
 
@@ -42,7 +41,6 @@ pub enum View<'a> {
     Observed(&'a Frame),
 }
 
-/// One completed turn. For a highlight, the answer is the label alone.
 #[derive(Debug, PartialEq)]
 pub struct Exchange {
     pub question: String,

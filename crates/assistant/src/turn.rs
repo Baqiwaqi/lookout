@@ -1,7 +1,6 @@
 use crate::{Capture, Decision, Exchange, Model, Reply, View};
 use anyhow::{Result, ensure};
 
-/// Progress contains no prompts, replies or image data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEvent {
     Started,
@@ -12,7 +11,6 @@ pub enum TurnEvent {
     Cancelled,
 }
 
-/// One standalone question with no prior history.
 pub async fn ask(
     model: &impl Model,
     source: Option<&impl Capture>,
@@ -21,7 +19,6 @@ pub async fn ask(
     run_turn(model, source, &[], question, &mut |_| {}).await
 }
 
-/// At most two model calls and one observation. Dropping this future cancels the turn.
 pub(super) async fn run_turn(
     model: &impl Model,
     source: Option<&impl Capture>,

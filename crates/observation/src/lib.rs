@@ -1,4 +1,3 @@
-//! A host selects a source for one turn. Capture happens only when requested.
 mod gnome_capture;
 mod png;
 
