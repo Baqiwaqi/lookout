@@ -1,13 +1,15 @@
 pub mod conversation_ipc;
-pub mod dictation;
 pub mod dictation_ipc;
-mod local_speech;
+pub mod speech;
+pub mod speech_ipc;
 
 #[cfg(test)]
 mod tests {
     use crate::{
         conversation_ipc::{AskErrorCode, AskOutcome, AskRequest},
         dictation_ipc::DictationOutcome,
+        speech::Language,
+        speech_ipc::{SpeechModel, SpeechSettings},
     };
     use std::{fs, path::Path};
     use ts_rs::{Config, TS};
@@ -21,6 +23,14 @@ mod tests {
                 AskRequest::decl(&config),
                 AskOutcome::decl(&config),
                 AskErrorCode::decl(&config),
+            ],
+        );
+        check_bindings(
+            "settings",
+            &[
+                Language::decl(&config),
+                SpeechModel::decl(&config),
+                SpeechSettings::decl(&config),
             ],
         );
         check_bindings("voice", &[DictationOutcome::decl(&config)]);

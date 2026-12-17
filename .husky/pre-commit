@@ -1,0 +1,4 @@
+git diff --cached --quiet -- apps/desktop/webview '*.rs' Cargo.toml '*/Cargo.toml' Cargo.lock && exit 0
+
+export PATH="$PATH:$HOME/.cargo/bin"
+apps/desktop/webview/node_modules/.bin/lint-staged --hide-all --diff-filter=ACDMR

@@ -1,4 +1,5 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use super::{Language, RECORDING_LIMIT, SAMPLE_RATE, max_audio_bytes};
+use std::{env, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -6,16 +7,14 @@ use tokio::{
     time::timeout,
 };
 
-const SAMPLE_RATE: u32 = 16_000;
-const BYTES_PER_SECOND: u32 = SAMPLE_RATE * 2;
-const RECORDING_LIMIT: Duration = Duration::from_secs(60);
 const TOO_LONG: &str = "Recording stopped after one minute.";
 const TOO_SHORT: &str = "Hold a little longer to speak.";
 const MICROPHONE_ERROR: &str = "Check your microphone and parec.";
-const TRANSCRIPTION_ERROR: &str = "Check whisper-cli and your speech model.";
+const TRANSCRIPTION_ERROR: &str = "Could not transcribe. Check the selected Whisper model.";
 
 pub async fn dictate(
     model: &Path,
+    language: Language,
     mut released: watch::Receiver<bool>,
 ) -> Result<String, &'static str> {
     let mut microphone = Command::new("parec");
@@ -32,11 +31,8 @@ pub async fn dictate(
         .await
         .map_err(|_| TOO_LONG)??;
 
-    let mut whisper = Command::new("whisper-cli");
-    whisper
-        .arg("-m")
-        .arg(model)
-        .args(["-l", "auto", "-nt", "-np", "-f", "-"]);
+    let mut whisper = Command::new(env::current_exe().map_err(|_| TRANSCRIPTION_ERROR)?);
+    whisper.arg("--transcribe").arg(model).arg(language.code());
     tokio::select! {
         biased;
         _ = released.changed() => Err("Dictation cancelled."),
@@ -59,8 +55,11 @@ async fn record(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| MICROPHONE_ERROR)?;
-    let limit = RECORDING_LIMIT.as_secs() * u64::from(BYTES_PER_SECOND);
-    let mut source = child.stdout.take().ok_or(MICROPHONE_ERROR)?.take(limit);
+    let mut source = child
+        .stdout
+        .take()
+        .ok_or(MICROPHONE_ERROR)?
+        .take(max_audio_bytes());
     let mut samples = Vec::new();
     loop {
         tokio::select! {
@@ -87,23 +86,6 @@ async fn record(
     Ok(samples)
 }
 
-fn wav_header(size: u32) -> Vec<u8> {
-    let mut header = Vec::with_capacity(44);
-    header.extend(b"RIFF");
-    header.extend((36 + size).to_le_bytes());
-    header.extend(b"WAVEfmt ");
-    header.extend(16_u32.to_le_bytes());
-    header.extend(1_u16.to_le_bytes());
-    header.extend(1_u16.to_le_bytes());
-    header.extend(SAMPLE_RATE.to_le_bytes());
-    header.extend(BYTES_PER_SECOND.to_le_bytes());
-    header.extend(2_u16.to_le_bytes());
-    header.extend(16_u16.to_le_bytes());
-    header.extend(b"data");
-    header.extend(size.to_le_bytes());
-    header
-}
-
 async fn transcribe(mut whisper: Command, samples: Vec<u8>) -> Result<String, &'static str> {
     let mut child = whisper
         .env_remove("LOOKOUT_API_KEY")
@@ -114,11 +96,6 @@ async fn transcribe(mut whisper: Command, samples: Vec<u8>) -> Result<String, &'
         .spawn()
         .map_err(|_| TRANSCRIPTION_ERROR)?;
     let mut input = child.stdin.take().ok_or(TRANSCRIPTION_ERROR)?;
-    let size = u32::try_from(samples.len()).map_err(|_| TRANSCRIPTION_ERROR)?;
-    input
-        .write_all(&wav_header(size))
-        .await
-        .map_err(|_| TRANSCRIPTION_ERROR)?;
     input
         .write_all(&samples)
         .await
@@ -155,22 +132,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_transcription_receives_mono_wav_and_returns_only_text() {
-        let mut whisper = Command::new("python3");
-        whisper.args([
+    async fn sends_raw_audio_to_the_worker_and_returns_only_text() {
+        let mut worker = Command::new("sh");
+        worker.args([
             "-c",
-            r#"
-import sys, wave
-with wave.open(sys.stdin.buffer, 'rb') as audio:
-    assert audio.getnchannels() == 1
-    assert audio.getsampwidth() == 2
-    assert audio.getframerate() == 16000
-    assert audio.getnframes() == 16000
-    assert audio.readframes(16000) == bytes(32000)
-print('  Where is\n    the button?')
-"#,
+            r#"test "$(wc -c)" = 32000 && printf '  Where is\n the button?'"#,
         ]);
-        let result = transcribe(whisper, vec![0; 32000]).await;
+        let result = transcribe(worker, vec![0; 32000]).await;
         assert_eq!(result.unwrap(), "Where is the button?");
     }
 
