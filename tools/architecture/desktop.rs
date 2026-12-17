@@ -8,7 +8,9 @@ fn ipc_reference(source: &str) -> Option<&str> {
         rest = remaining;
         if matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent) {
             let name = text.strip_prefix("r#").unwrap_or(text);
-            if matches!(name, "tauri" | "conversation_ipc") || name.starts_with("tauri_plugin_") {
+            if matches!(name, "tauri" | "conversation_ipc" | "dictation_ipc")
+                || name.starts_with("tauri_plugin_")
+            {
                 return Some(name);
             }
         }
@@ -17,13 +19,15 @@ fn ipc_reference(source: &str) -> Option<&str> {
 }
 
 #[test]
-fn desktop_conversation_is_independent_of_ipc() -> io::Result<()> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/desktop/src-tauri/src/conversation.rs");
-    if path.try_exists()?
-        && let Some(name) = ipc_reference(&fs::read_to_string(&path)?)
-    {
-        panic!("conversation.rs: move the reference to {name} into conversation_ipc.rs");
+fn desktop_logic_is_independent_of_ipc() -> io::Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src-tauri/src");
+    for module in ["conversation.rs", "dictation.rs", "local_speech.rs"] {
+        let path = source.join(module);
+        if path.try_exists()?
+            && let Some(name) = ipc_reference(&fs::read_to_string(&path)?)
+        {
+            panic!("{module}: move the reference to {name} into an IPC module");
+        }
     }
     Ok(())
 }

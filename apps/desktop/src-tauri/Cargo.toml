@@ -12,6 +12,7 @@ tauri-build = "2"
 
 [dependencies]
 serde.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "sync", "time"] }
 tauri = { version = "2", features = ["custom-protocol"] }
 
 [dev-dependencies]

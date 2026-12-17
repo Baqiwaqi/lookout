@@ -49,7 +49,7 @@ const PACKAGES: &[PackageRules] = &[
     },
     PackageRules {
         directory: "apps/desktop/src-tauri",
-        dependencies: &["serde", "tauri"],
+        dependencies: &["serde", "tauri", "tokio"],
         build_dependencies: &["tauri-build"],
         dev_dependencies: &["serde_json", "ts-rs"],
     },

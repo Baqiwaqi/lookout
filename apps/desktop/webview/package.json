@@ -9,7 +9,7 @@
     "test": "node --test",
     "build": "vite build",
     "desktop": "npm run build && cargo run --locked -p lookout-desktop",
-    "generate:ipc": "LOOKOUT_GENERATE_BINDINGS=1 cargo test --locked -p lookout-desktop --lib conversation_bindings_match_rust"
+    "generate:ipc": "LOOKOUT_GENERATE_BINDINGS=1 cargo test --locked -p lookout-desktop --lib bindings_match_rust"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

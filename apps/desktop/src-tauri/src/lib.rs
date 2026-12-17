@@ -1,1 +1,46 @@
 pub mod conversation_ipc;
+pub mod dictation;
+pub mod dictation_ipc;
+mod local_speech;
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        conversation_ipc::{AskErrorCode, AskOutcome, AskRequest},
+        dictation_ipc::DictationOutcome,
+    };
+    use std::{fs, path::Path};
+    use ts_rs::{Config, TS};
+
+    #[test]
+    fn bindings_match_rust() {
+        let config = Config::default();
+        check_bindings(
+            "conversation",
+            &[
+                AskRequest::decl(&config),
+                AskOutcome::decl(&config),
+                AskErrorCode::decl(&config),
+            ],
+        );
+        check_bindings("voice", &[DictationOutcome::decl(&config)]);
+    }
+
+    fn check_bindings(module: &str, declarations: &[String]) {
+        let bindings = declarations
+            .iter()
+            .map(|declaration| format!("export {declaration}\n"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../webview/src/{module}/{module}.generated.ts"));
+        if std::env::var("LOOKOUT_GENERATE_BINDINGS").as_deref() == Ok("1") {
+            fs::write(&path, &bindings).unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(path).expect("Run npm run generate:ipc in apps/desktop/webview"),
+            bindings,
+            "Run npm run generate:ipc in apps/desktop/webview"
+        );
+    }
+}
