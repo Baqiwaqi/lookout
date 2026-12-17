@@ -11,6 +11,11 @@
         "title": "Lookout",
         "width": 600,
         "height": 120,
+        "decorations": false,
+        "transparent": true,
+        "minWidth": 420,
+        "minHeight": 120,
+        "maximizable": false,
         "center": true
       }
     ],
