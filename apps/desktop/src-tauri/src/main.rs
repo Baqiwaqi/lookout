@@ -17,6 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
         .manage(Conversation::default())
+        .manage(conversation_ipc::Agent::configured())
         .on_window_event(|window, event| {
             if matches!(
                 event,
@@ -34,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            conversation_ipc::agent_name,
             conversation_ipc::ask,
             conversation_ipc::ask_with_screen,
             conversation_ipc::stop,

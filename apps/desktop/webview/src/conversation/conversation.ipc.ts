@@ -13,3 +13,7 @@ export function ask(
   });
   return () => started.then(() => invoke<void>("stop", { id: outcome.id }));
 }
+
+export function agentName() {
+  return invoke<string>("agent_name");
+}

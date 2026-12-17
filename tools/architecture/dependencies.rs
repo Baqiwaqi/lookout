@@ -24,9 +24,11 @@ const PACKAGES: &[PackageRules] = &[
             "reqwest",
             "serde",
             "serde_json",
+            "tempfile",
+            "tokio",
         ],
         build_dependencies: &[],
-        dev_dependencies: &[],
+        dev_dependencies: &["tokio"],
     },
     PackageRules {
         directory: "crates/observation",
