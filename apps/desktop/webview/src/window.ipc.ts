@@ -9,7 +9,7 @@ export async function resizeWindow(expand: boolean) {
     ? new LogicalSize(Math.min(900, screen.availWidth), Math.min(660, screen.availHeight))
     : new LogicalSize(600, 120);
   const current = getCurrentWindow();
-  const resized = new Promise<Event>(resolve => {
+  const resized = new Promise<Event>((resolve) => {
     window.addEventListener("resize", resolve, { once: true });
   });
   await current.setSize(size);

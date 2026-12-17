@@ -60,9 +60,13 @@ function WindowHeader({ expanded }: { readonly expanded: boolean }) {
       {error && <span role="alert">{error}</span>}
       <button type="button" aria-label={sizeLabel} title={sizeLabel} onClick={resize}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d={expanded
-            ? "M21 3l-7 7m0-6v6h6M3 21l7-7m0 6v-6H4"
-            : "M14 10l7-7m-6 0h6v6M10 14l-7 7m6 0H3v-6"} />
+          <path
+            d={
+              expanded
+                ? "M21 3l-7 7m0-6v6h6M3 21l7-7m0 6v-6H4"
+                : "M14 10l7-7m-6 0h6v6M10 14l-7 7m6 0H3v-6"
+            }
+          />
         </svg>
       </button>
       <button type="button" aria-label="Close" title="Close" onClick={close}>

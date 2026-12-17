@@ -22,7 +22,13 @@ export function Conversation({ expanded }: { readonly expanded: boolean }) {
       )}
       <div className="composer">
         <textarea ref={question} aria-label="Question" placeholder="Ask Lookout…" />
-        <button className="send" type="button" disabled aria-label="Send" title="No model connected">
+        <button
+          className="send"
+          type="button"
+          disabled
+          aria-label="Send"
+          title="No model connected"
+        >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 20V4m-7 7 7-7 7 7" />
           </svg>

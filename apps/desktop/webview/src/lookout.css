@@ -1,7 +1,9 @@
 :root {
   color-scheme: dark;
   color: #f3f6f5;
-  font: 16px/1.45 system-ui, sans-serif;
+  font:
+    16px/1.45 system-ui,
+    sans-serif;
   --mint: #99f6bf;
   --border: 1px solid #ffffff24;
   --gutter: 22px;
@@ -26,7 +28,10 @@ main {
   background: rgb(25 32 31 / 97%);
 }
 
-header, .brand, .composer, button {
+header,
+.brand,
+.composer,
+button {
   display: flex;
   align-items: center;
 }
@@ -159,7 +164,8 @@ aside button:last-child {
   margin-top: auto;
 }
 
-h2, p {
+h2,
+p {
   font-size: 14px;
   margin: 0;
   color: #b6bfbc;
