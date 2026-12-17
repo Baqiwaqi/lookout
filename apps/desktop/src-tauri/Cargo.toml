@@ -11,6 +11,10 @@ workspace = true
 tauri-build = "2"
 
 [dependencies]
+gtk = "0.19"
+lookout-assistant.workspace = true
+lookout-inference.workspace = true
+lookout-observation.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -21,4 +25,5 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "s
 tauri = { version = "2", features = ["custom-protocol"] }
 
 [dev-dependencies]
+anyhow.workspace = true
 ts-rs = "12"

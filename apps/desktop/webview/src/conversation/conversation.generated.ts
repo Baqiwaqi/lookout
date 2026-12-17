@@ -1,5 +1,5 @@
 export type AskRequest = { question: string, };
 
-export type AskOutcome = { "kind": "answer", text: string, } | { "kind": "error", code: AskErrorCode, };
+export type AskOutcome = { "kind": "answer", text: string, used_screen: boolean, } | { "kind": "cancelled" } | { "kind": "error", code: AskErrorCode, };
 
-export type AskErrorCode = "empty_question" | "busy" | "model_not_configured" | "request_failed";
+export type AskErrorCode = "empty_question" | "busy" | "model_not_configured" | "capture_failed" | "request_failed";
