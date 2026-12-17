@@ -18,6 +18,26 @@ npm run desktop
 The host embeds the built webview. Run `npm run build` in the same directory
 before workspace Rust checks or after changing the webview.
 
+## Confirm a click
+
+The [desktop host](src-tauri/src/click_confirmation.rs) uses Confirm as its
+only click policy. The [tests](src-tauri/tests/click_confirmation.rs) use a
+simulated Files window. The desktop app has no click command or input driver.
+
+Each conversation can hold one pending click. The host records the window,
+control and desktop point under a fresh proposal ID. Approval and cancellation
+refer to that ID. A late reply cannot affect a new request for the same button.
+
+On approval, the host consumes the proposal and checks which control is at
+the reviewed point. If Search moved and Menu is there now, Lookout stops.
+A missing control, a different window or a failed click also requires a new
+proposal. Success means the executor sent the click. It says nothing about
+what the application did next.
+
+Screen sharing requires separate consent. A future desktop adapter will need
+to map scaled image coordinates to desktop points and guard against changes
+between the check and input dispatch.
+
 ## Planned conversation flow
 
 Lookout opens with the cursor in a compact text field. The latest answer

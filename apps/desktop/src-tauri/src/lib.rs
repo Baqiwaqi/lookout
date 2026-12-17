@@ -1,3 +1,4 @@
+pub mod click_confirmation;
 pub mod conversation_ipc;
 pub mod dictation_ipc;
 pub mod speech;
