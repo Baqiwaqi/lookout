@@ -1,0 +1,15 @@
+[package]
+name = "lookout-architecture"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "dependencies"
+path = "dependencies.rs"
+
+[dev-dependencies]
+serde_json.workspace = true

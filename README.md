@@ -61,7 +61,7 @@ History excludes images and coordinates. A reply or highlight label may contain 
 | [crates/observation](crates/observation/src/lib.rs) | [Captures the desktop](crates/observation/src/gnome_capture.rs) and [reads and marks images](crates/observation/src/png.rs). |
 | [apps/cli](apps/cli/src/main.rs) | Handles flags, [chat commands](apps/cli/src/chat_input.rs), consent and terminal output. |
 
-The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
+The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies. The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
 
 ## Extend the assistant
 

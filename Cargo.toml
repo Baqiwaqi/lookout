@@ -5,6 +5,7 @@ members = [
     "crates/assistant",
     "crates/inference",
     "crates/observation",
+    "tools/architecture",
 ]
 
 [workspace.package]
