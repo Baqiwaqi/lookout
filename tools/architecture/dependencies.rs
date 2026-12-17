@@ -49,9 +49,18 @@ const PACKAGES: &[PackageRules] = &[
     },
     PackageRules {
         directory: "apps/desktop/src-tauri",
-        dependencies: &["tauri"],
+        dependencies: &[
+            "reqwest",
+            "serde",
+            "serde_json",
+            "sha2",
+            "tauri",
+            "tempfile",
+            "tokio",
+            "whisper-rs",
+        ],
         build_dependencies: &["tauri-build"],
-        dev_dependencies: &[],
+        dev_dependencies: &["ts-rs"],
     },
     PackageRules {
         directory: "evaluations/runner",

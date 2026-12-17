@@ -12,9 +12,18 @@ function lint(files: Readonly<Record<string, string>>) {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, contents);
     }
-    const result = spawnSync(process.execPath, [
-      "node_modules/oxlint/bin/oxlint", "--config", ".oxlintrc.json", "--format", "unix", directory,
-    ], { encoding: "utf8" });
+    const result = spawnSync(
+      process.execPath,
+      [
+        "node_modules/oxlint/bin/oxlint",
+        "--config",
+        ".oxlintrc.json",
+        "--format",
+        "unix",
+        directory,
+      ],
+      { encoding: "utf8" },
+    );
     assert.ifError(result.error);
     return { status: result.status, output: result.stdout + result.stderr };
   } finally {
@@ -25,9 +34,14 @@ function lint(files: Readonly<Record<string, string>>) {
 function expectRejectedImports(file: string, imports: readonly string[]) {
   const result = lint({ [file]: imports.join("\n") });
   assert.equal(result.status, 1, result.output);
-  const violations = result.output.split("\n").filter(line => line.includes("lookout(webview-imports)"));
+  const violations = result.output
+    .split("\n")
+    .filter((line) => line.includes("lookout(webview-imports)"));
   for (const index of imports.keys()) {
-    assert.ok(violations.some(line => line.includes(`${file}:${index + 1}:`)), result.output);
+    assert.ok(
+      violations.some((line) => line.includes(`${file}:${index + 1}:`)),
+      result.output,
+    );
   }
 }
 
@@ -40,7 +54,8 @@ await test("the window can compose settings and conversations using local IPC an
     `,
     "src/settings/Settings.tsx": 'export { settings } from "./settings.ipc";',
     "src/settings/settings.ipc.ts": "export const settings = true;",
-    "tauri.d.ts": 'declare module "@tauri-apps/api/core" { export function invoke(): Promise<string>; }',
+    "tauri.d.ts":
+      'declare module "@tauri-apps/api/core" { export function invoke(): Promise<string>; }',
     "src/conversation/conversation.ipc.ts": `
       import { invoke } from "@tauri-apps/api/core";
       export const ask = () => invoke();
@@ -99,7 +114,7 @@ await test("IPC modules cannot import native sources or Node APIs", () => {
     'import("../../src-tauri/commands");',
     'import type { Options } from "../../../cli/options";',
     'import "../tools/webview-imports";',
-    'import(nativeModule);',
+    "import(nativeModule);",
     'import { readFile } from "node:fs";',
     'require("../../src-tauri/commands");',
   ]);
@@ -107,7 +122,8 @@ await test("IPC modules cannot import native sources or Node APIs", () => {
 
 await test("the strict preset rejects explicit any, unhandled promises and type errors", () => {
   const result = lint({
-    "unsafe.ts": "export type Unsafe = any; Promise.resolve(1); export const title: string = false;",
+    "unsafe.ts":
+      "export type Unsafe = any; Promise.resolve(1); export const title: string = false;",
   });
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /typescript\(no-explicit-any\)/u);
@@ -122,8 +138,9 @@ await test("TypeScript casts fail in both syntaxes and in double assertions", ()
     "double.ts": "export const count = '1' as unknown as number;",
   });
   assert.equal(result.status, 1, result.output);
-  const violations = result.output.split("\n").filter(line =>
-    line.includes("typescript(consistent-type-assertions)"));
+  const violations = result.output
+    .split("\n")
+    .filter((line) => line.includes("typescript(consistent-type-assertions)"));
   assert.equal(violations.length, 4, result.output);
 });
 
@@ -152,9 +169,14 @@ await test("line, block, documentation and JSX comments fail lint", () => {
   };
   const result = lint(files);
   assert.equal(result.status, 1, result.output);
-  const violations = result.output.split("\n").filter(line => line.includes("lookout(no-comments)"));
+  const violations = result.output
+    .split("\n")
+    .filter((line) => line.includes("lookout(no-comments)"));
   for (const file of Object.keys(files)) {
-    assert.ok(violations.some(line => line.includes(file)), result.output);
+    assert.ok(
+      violations.some((line) => line.includes(file)),
+      result.output,
+    );
   }
   assert.doesNotMatch(result.output, /eslint\(no-inline-comments\)/u);
 });
@@ -163,8 +185,8 @@ await test("comment markers inside strings, templates and regular expressions ar
   const result = lint({
     "literals.ts": [
       'export const url = "https://example.org";',
-      'export const sample = `/* example */`;',
-      'export const pattern = /[/*]/u;',
+      "export const sample = `/* example */`;",
+      "export const pattern = /[/*]/u;",
     ].join("\n"),
   });
   assert.equal(result.status, 0, result.output);

@@ -3,23 +3,31 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prepare": "cd ../../.. && husky",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "format:staged": "oxfmt --check --no-error-on-unmatched-pattern",
     "lint": "oxlint --config .oxlintrc.json .",
     "test": "node --test",
     "build": "vite build",
-    "desktop": "npm run build && cargo run --locked -p lookout-desktop"
+    "desktop": "npm run build && cargo run --locked -p lookout-desktop",
+    "generate:ipc": "LOOKOUT_GENERATE_BINDINGS=1 cargo test --locked -p lookout-desktop --lib bindings_match_rust"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.98.0",
     "@types/node": "24.19.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "husky": "9.1.7",
+    "lint-staged": "17.7.0",
+    "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "vite": "^8.4.4"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "^2.13.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
   }
 }
