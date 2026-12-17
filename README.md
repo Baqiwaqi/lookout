@@ -60,6 +60,8 @@ History excludes images and coordinates. A reply or highlight label may contain 
 | [crates/inference](crates/inference/src/openai_chat.rs) | Builds prompts, calls the model and parses its decisions. |
 | [crates/observation](crates/observation/src/lib.rs) | [Captures the desktop](crates/observation/src/gnome_capture.rs) and [reads and marks images](crates/observation/src/png.rs). |
 | [apps/cli](apps/cli/src/main.rs) | Handles flags, [chat commands](apps/cli/src/chat_input.rs), consent and terminal output. |
+| [apps/desktop/webview](apps/desktop/webview/.oxlintrc.json) | Oxlint restricts Tauri imports to `*.ipc.ts` files. |
+| [apps/desktop/src-tauri](apps/desktop/src-tauri/AGENTS.md) | The native desktop host will go here. |
 
 The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies. The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
 
@@ -83,4 +85,11 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-Clippy rejects Rust `as` casts.
+Clippy rejects Rust `as` casts. The webview uses Node 24 and npm. Oxlint runs the [strict preset](apps/desktop/webview/oxlint.strict.json), checks TypeScript types and rejects casts. Warnings fail the build.
+
+```sh
+cd apps/desktop/webview
+npm ci --ignore-scripts
+npm run lint
+npm test
+```

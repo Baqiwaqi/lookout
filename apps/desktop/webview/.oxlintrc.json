@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": ["./oxlint.strict.json"],
+  "options": {
+    "typeAware": true,
+    "typeCheck": true,
+    "denyWarnings": true,
+    "reportUnusedDisableDirectives": "error",
+    "respectEslintDisableDirectives": false
+  },
+  "ignorePatterns": ["dist/**"],
+  "jsPlugins": ["./tools/webview-imports.ts"],
+  "rules": {
+    "lookout/webview-imports": "error"
+  },
+  "overrides": [
+    {
+      "files": ["tools/webview-imports.ts"],
+      "rules": { "typescript/prefer-readonly-parameter-types": "off" }
+    },
+    {
+      "files": ["tools/webview-imports.ts", "tools/oxlint.test.ts"],
+      "rules": { "lookout/webview-imports": "off" }
+    }
+  ]
+}
