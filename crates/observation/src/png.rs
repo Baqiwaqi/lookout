@@ -1,4 +1,5 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Rgba};
 use lookout::{Frame, Point};
 use std::{io::Cursor, path::Path};
@@ -28,8 +29,7 @@ pub(super) fn load(path: &Path) -> Result<Frame> {
     })
 }
 
-pub fn mark(frame: Frame, point: &Point, path: &Path) -> Result<()> {
-    let mut image = image::load_from_memory(&frame.png)?.into_rgba8();
+fn draw_ring(image: &mut image::RgbaImage, point: &Point) {
     for (x, y, pixel) in image.enumerate_pixels_mut() {
         let d = x.abs_diff(point.x).pow(2) + y.abs_diff(point.y).pow(2);
         if (100..=256).contains(&d) {
@@ -40,6 +40,40 @@ pub fn mark(frame: Frame, point: &Point, path: &Path) -> Result<()> {
             };
         }
     }
+}
+
+pub fn marked_preview(frame: Frame, point: &Point) -> Result<String> {
+    let image = image::load_from_memory(&frame.png)?;
+    ensure!(
+        image.width() == frame.width
+            && image.height() == frame.height
+            && point.x < frame.width
+            && point.y < frame.height,
+        "Marker does not match the screenshot"
+    );
+    let width = frame.width.min(560);
+    let height = frame.height.min(112);
+    let x = point.x.saturating_sub(width / 2).min(frame.width - width);
+    let y = point
+        .y
+        .saturating_sub(height / 2)
+        .min(frame.height - height);
+    let mut crop = image.crop_imm(x, y, width, height).into_rgba8();
+    draw_ring(
+        &mut crop,
+        &Point {
+            x: point.x - x,
+            y: point.y - y,
+        },
+    );
+    let mut png = Cursor::new(Vec::new());
+    crop.write_to(&mut png, ImageFormat::Png)?;
+    Ok(STANDARD.encode(png.into_inner()))
+}
+
+pub fn mark(frame: Frame, point: &Point, path: &Path) -> Result<()> {
+    let mut image = image::load_from_memory(&frame.png)?.into_rgba8();
+    draw_ring(&mut image, point);
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -53,6 +87,22 @@ pub fn mark(frame: Frame, point: &Point, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_keeps_the_ring_on_target_at_the_center_and_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("generated.png");
+        image::RgbImage::new(900, 560).save(&path).unwrap();
+        for (x, y, ring_x, ring_y) in [(0, 0, 13, 0), (450, 280, 293, 56), (899, 559, 546, 111)] {
+            let encoded = marked_preview(load(&path).unwrap(), &Point { x, y }).unwrap();
+            let crop = image::load_from_memory(&STANDARD.decode(encoded).unwrap())
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(crop.dimensions(), (560, 112));
+            assert_eq!(crop.get_pixel(ring_x, ring_y).0, [255, 32, 64, 255]);
+        }
+        assert!(marked_preview(load(&path).unwrap(), &Point { x: 900, y: 1 }).is_err());
+    }
+
     #[test]
     fn annotation_never_overwrites_an_existing_file() {
         let dir = tempfile::tempdir().unwrap();

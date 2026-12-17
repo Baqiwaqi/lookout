@@ -32,7 +32,14 @@ const PACKAGES: &[PackageRules] = &[
     },
     PackageRules {
         directory: "crates/observation",
-        dependencies: &["crates/assistant", "anyhow", "image", "tempfile", "tokio"],
+        dependencies: &[
+            "crates/assistant",
+            "anyhow",
+            "base64",
+            "image",
+            "tempfile",
+            "tokio",
+        ],
         build_dependencies: &[],
         dev_dependencies: &[],
     },

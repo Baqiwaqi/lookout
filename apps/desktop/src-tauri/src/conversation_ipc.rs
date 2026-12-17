@@ -19,10 +19,18 @@ pub struct AskRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskOutcome {
-    Delta { text: String },
-    Answer { text: String, used_screen: bool },
+    Delta {
+        text: String,
+    },
+    Answer {
+        text: String,
+        used_screen: bool,
+        marker: Option<String>,
+    },
     Cancelled,
-    Error { code: AskErrorCode },
+    Error {
+        code: AskErrorCode,
+    },
 }
 
 #[derive(Serialize)]
@@ -40,7 +48,15 @@ pub enum AskErrorCode {
 impl From<Outcome> for AskOutcome {
     fn from(outcome: Outcome) -> Self {
         match outcome {
-            Outcome::Answer { text, used_screen } => Self::Answer { text, used_screen },
+            Outcome::Answer {
+                text,
+                used_screen,
+                marker,
+            } => Self::Answer {
+                text,
+                used_screen,
+                marker,
+            },
             Outcome::Cancelled => Self::Cancelled,
             Outcome::CaptureFailed => Self::Error {
                 code: AskErrorCode::CaptureFailed,

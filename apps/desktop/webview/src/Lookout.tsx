@@ -37,23 +37,23 @@ function Sidebar({ open, toggle }: { readonly open: boolean; readonly toggle: ()
   );
 }
 
-function useWindowControls(expanded: boolean, hasAnswer: boolean) {
+function useWindowControls(expanded: boolean, compactHeight: number) {
   const [error, setError] = React.useState("");
 
-  const previous = React.useRef(hasAnswer);
+  const previous = React.useRef(compactHeight);
   React.useEffect(() => {
-    const changed = previous.current !== hasAnswer;
-    previous.current = hasAnswer;
+    const changed = previous.current !== compactHeight;
+    previous.current = compactHeight;
     if (changed && !panel.matches) {
-      resizeWindow(false, hasAnswer).catch(() => {
+      resizeWindow(false, compactHeight).catch(() => {
         setError("Expand to see the answer.");
       });
     }
-  }, [hasAnswer]);
+  }, [compactHeight]);
 
   function resize() {
     setError("");
-    resizeWindow(!expanded, hasAnswer).catch(() => {
+    resizeWindow(!expanded, compactHeight).catch(() => {
       setError("Could not resize the window.");
     });
   }
@@ -81,12 +81,12 @@ function AgentName() {
 
 function WindowHeader({
   expanded,
-  hasAnswer,
+  compactHeight,
 }: {
   readonly expanded: boolean;
-  readonly hasAnswer: boolean;
+  readonly compactHeight: number;
 }) {
-  const { error, resize, close } = useWindowControls(expanded, hasAnswer);
+  const { error, resize, close } = useWindowControls(expanded, compactHeight);
   const sizeLabel = expanded ? "Collapse" : "Expand";
 
   return (
@@ -131,12 +131,25 @@ function Welcome({ canDictate }: { readonly canDictate: boolean }) {
   );
 }
 
-function Reply({ answer }: { readonly answer: Answer }) {
+function Reply({ answer, dismiss }: { readonly answer: Answer; readonly dismiss: () => void }) {
   return (
     <output className="answer">
+      {answer.marker !== null && (
+        <button type="button" className="dismiss" onClick={dismiss}>
+          Hide preview
+        </button>
+      )}
       <span>
         {answer.usedScreen ? "Screen shared" : "Text only"} · {answer.question}
       </span>
+      {answer.marker !== null && (
+        <img
+          className="marker"
+          src={`data:image/png;base64,${answer.marker}`}
+          alt="The red ring marks the suggested location on the shared screenshot."
+          draggable={false}
+        />
+      )}
       {answer.text}
     </output>
   );
@@ -148,11 +161,16 @@ function useReplies() {
   function onDelta(delta: string | null) {
     setPreview((current) => (delta === null ? "" : current + delta));
   }
-  return { preview, answer, onDelta, onAnswer: setAnswer };
+  function dismiss() {
+    setAnswer((current) => current && { ...current, marker: null });
+  }
+  const hasMarker = Boolean(answer?.marker);
+  const compactHeight = hasMarker ? 348 : answer || preview ? 250 : 120;
+  return { preview, answer, onDelta, onAnswer: setAnswer, dismiss, compactHeight };
 }
 
 export function Lookout() {
-  const { preview, answer, onDelta, onAnswer } = useReplies();
+  const { preview, answer, onDelta, onAnswer, dismiss, compactHeight } = useReplies();
   const library = useSpeechModels();
   const [settings, showSettings] = React.useState(false);
   const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
@@ -160,7 +178,7 @@ export function Lookout() {
 
   return (
     <main className={expanded ? "expanded" : "compact"}>
-      <WindowHeader expanded={expanded} hasAnswer={Boolean(answer ?? preview)} />
+      <WindowHeader expanded={expanded} compactHeight={compactHeight} />
       {expanded && (
         <Sidebar
           open={settings}
@@ -182,7 +200,7 @@ export function Lookout() {
             {preview}
           </output>
         ) : answer ? (
-          <Reply answer={answer} key={answer.question + answer.text} />
+          <Reply answer={answer} dismiss={dismiss} key={answer.question + answer.text} />
         ) : (
           expanded && <Welcome canDictate={canDictate} />
         )}

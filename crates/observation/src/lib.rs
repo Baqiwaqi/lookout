@@ -1,7 +1,7 @@
 mod gnome_capture;
 mod png;
 
-pub use png::mark;
+pub use png::{mark, marked_preview};
 
 use anyhow::Result;
 use lookout::{Capture, Frame};
