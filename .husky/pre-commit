@@ -1,0 +1,4 @@
+git diff --cached --quiet --diff-filter=ACMR -- apps/desktop/webview && exit 0
+
+cd apps/desktop/webview
+npm run format:staged
