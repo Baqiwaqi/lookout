@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Conversation } from "./conversation/Conversation";
-import { closeWindow } from "./window.ipc";
+import { closeWindow, resizeWindow } from "./window.ipc";
 import "./lookout.css";
 
 const panel = window.matchMedia("(min-height: 360px)");
@@ -34,9 +34,16 @@ function Sidebar() {
   );
 }
 
-export function Lookout() {
-  const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
+function WindowHeader({ expanded }: { readonly expanded: boolean }) {
   const [error, setError] = React.useState("");
+  const sizeLabel = expanded ? "Collapse" : "Expand";
+
+  function resize() {
+    setError("");
+    resizeWindow(!expanded).catch(() => {
+      setError("Could not resize the window.");
+    });
+  }
 
   function close() {
     closeWindow().catch(() => {
@@ -45,19 +52,34 @@ export function Lookout() {
   }
 
   return (
+    <header data-tauri-drag-region="">
+      <div className="brand">
+        <img src="/lookout.svg" alt="" width="34" height="27" />
+        Lookout
+      </div>
+      {error && <span role="alert">{error}</span>}
+      <button type="button" aria-label={sizeLabel} title={sizeLabel} onClick={resize}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d={expanded
+            ? "M21 3l-7 7m0-6v6h6M3 21l7-7m0 6v-6H4"
+            : "M14 10l7-7m-6 0h6v6M10 14l-7 7m6 0H3v-6"} />
+        </svg>
+      </button>
+      <button type="button" aria-label="Close" title="Close" onClick={close}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m6 6 12 12M6 18 18 6" />
+        </svg>
+      </button>
+    </header>
+  );
+}
+
+export function Lookout() {
+  const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
+
+  return (
     <main className={expanded ? "expanded" : "compact"}>
-      <header data-tauri-drag-region="">
-        <div className="brand">
-          <img src="/lookout.svg" alt="" width="34" height="27" />
-          Lookout
-        </div>
-        {error && <span role="alert">{error}</span>}
-        <button type="button" aria-label="Close" title="Close" onClick={close}>
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m6 6 12 12M6 18 18 6" />
-          </svg>
-        </button>
-      </header>
+      <WindowHeader expanded={expanded} />
       {expanded && <Sidebar />}
       <Conversation expanded={expanded} />
     </main>
