@@ -1,4 +1,6 @@
-use lookout_desktop::{dictation_ipc, speech::Dictation, speech_ipc};
+use lookout_desktop::{
+    conversation::Conversation, conversation_ipc, dictation_ipc, speech::Dictation, speech_ipc,
+};
 use tauri::{Manager, WindowEvent};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,7 +16,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
+        .manage(Conversation::default())
         .on_window_event(|window, event| {
+            if matches!(
+                event,
+                WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
+            ) {
+                window.state::<Conversation>().cancel(None);
+            }
             if matches!(
                 event,
                 WindowEvent::Focused(false)
@@ -25,6 +34,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            conversation_ipc::ask,
+            conversation_ipc::ask_with_screen,
+            conversation_ipc::stop,
             speech_ipc::speech_settings,
             speech_ipc::set_speech_language,
             speech_ipc::select_speech_model,

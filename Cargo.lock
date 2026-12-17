@@ -1892,6 +1892,11 @@ dependencies = [
 name = "lookout-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "gtk",
+ "lookout-assistant",
+ "lookout-inference",
+ "lookout-observation",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
