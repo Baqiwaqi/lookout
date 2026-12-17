@@ -66,7 +66,7 @@ async fn returns_the_frame_only_to_the_requesting_turn_and_streams_its_answer() 
     let output = stream.clone();
     let codex = CodexTurn::new(move |chunk| output.lock().unwrap().push_str(chunk));
     assert!(matches!(
-        codex.listen(turn, true).await.unwrap(),
+        codex.listen(turn, View::Available).await.unwrap(),
         Decision::Observe
     ));
     let frame = Frame {
@@ -113,7 +113,12 @@ async fn rejects_unapproved_or_unrelated_requests() {
         let log = tempfile::NamedTempFile::new().unwrap();
         let turn = fixture(available, &event, FINAL, log.path()).await;
         let codex = CodexTurn::new(|_| panic!());
-        assert!(codex.listen(turn, available).await.is_err());
+        let view = if available {
+            View::Available
+        } else {
+            View::Disabled
+        };
+        assert!(codex.listen(turn, view).await.is_err());
         let sent = requests(log.path());
         assert_eq!(sent.len(), 6);
         if !available {
@@ -133,7 +138,7 @@ async fn failed_turn_cannot_commit_a_partial_answer() {
     )
     .await;
     let codex = CodexTurn::new(|_| {});
-    assert!(codex.listen(turn, false).await.is_err());
+    assert!(codex.listen(turn, View::Disabled).await.is_err());
 }
 
 #[tokio::test]
@@ -142,7 +147,7 @@ async fn refuses_a_second_screen_request_in_the_same_turn() {
     let turn = fixture(true, SCREEN, SCREEN, log.path()).await;
     let codex = CodexTurn::new(|_| panic!());
     assert!(matches!(
-        codex.listen(turn, true).await.unwrap(),
+        codex.listen(turn, View::Available).await.unwrap(),
         Decision::Observe
     ));
     let frame = Frame {
@@ -176,4 +181,63 @@ async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
         json!({"enabled": false})
     );
     assert!(sent.iter().all(|m| m["method"] != "turn/start"));
+}
+
+const POINT: &str = r#"{"method":"item/tool/call","id":"marker","params":{"threadId":"t","turnId":"u","tool":"point_on_screen","arguments":{"x":8,"y":2}}}"#;
+
+#[tokio::test]
+async fn marks_one_target_on_the_observed_frame_only() {
+    let frame = Frame {
+        width: 9,
+        height: 3,
+        png: vec![1],
+    };
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = fixture(true, SCREEN, &format!("{POINT}\n{FINAL}"), log.path()).await;
+    let codex = CodexTurn::new(|_| {});
+    assert!(matches!(
+        codex.listen(turn, View::Available).await.unwrap(),
+        Decision::Observe
+    ));
+    let reply = codex
+        .decide(&[], "Where?", View::Observed(&frame))
+        .await
+        .unwrap();
+    assert!(matches!(reply, Decision::Point(Point { x: 8, y: 2 }, text) if text == "Done"));
+    let sent = requests(log.path());
+    assert_eq!(
+        sent[3]["params"]["dynamicTools"][1]["name"],
+        "point_on_screen"
+    );
+}
+
+#[tokio::test]
+async fn rejects_early_invalid_and_repeated_markers() {
+    let frame = Frame {
+        width: 9,
+        height: 3,
+        png: vec![1],
+    };
+    for (view, events) in [
+        (View::Disabled, POINT.to_owned()),
+        (View::Available, POINT.to_owned()),
+        (
+            View::Observed(&frame),
+            POINT.replace(r#""x":8"#, r#""x":9"#),
+        ),
+        (
+            View::Observed(&frame),
+            POINT.replace(r#""y":2"#, r#""y":-1"#),
+        ),
+        (
+            View::Observed(&frame),
+            POINT.replace(r#""y":2"#, r#""y":2,"click":true"#),
+        ),
+        (View::Observed(&frame), format!("{POINT}\n{POINT}")),
+    ] {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let turn = fixture(true, &format!("{events}\n{FINAL}"), FINAL, log.path()).await;
+        let codex = CodexTurn::new(|_| {});
+        assert!(codex.listen(turn, view).await.is_err());
+    }
 }

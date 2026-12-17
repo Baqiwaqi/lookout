@@ -19,7 +19,11 @@ pub(crate) struct Turn {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
-    Answer { text: String, used_screen: bool },
+    Answer {
+        text: String,
+        used_screen: bool,
+        marker: Option<String>,
+    },
     Cancelled,
     CaptureFailed,
     RequestFailed,
@@ -73,7 +77,12 @@ impl Turn {
             biased;
             _ = self.cancelled.changed() => Outcome::Cancelled,
             result = turn => match result {
-                Ok(Reply::Answer(text) | Reply::Highlight { text, .. }) => Outcome::Answer {text, used_screen},
+                Ok(Reply::Answer(text)) => Outcome::Answer {text, used_screen, marker: None},
+                Ok(Reply::Highlight { frame, point, text }) => Outcome::Answer {
+                    text,
+                    used_screen,
+                    marker: lookout_observation::marked_preview(frame, &point).ok(),
+                },
                 Err(_) if capturing => Outcome::CaptureFailed,
                 Err(_) => Outcome::RequestFailed,
             },
@@ -103,9 +112,10 @@ mod tests {
         async fn capture(&self) -> Result<Frame> {
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(Frame {
-                png: vec![1],
-                width: 10,
-                height: 10,
+                png: include_bytes!("../../../../evaluations/scenarios/find-search/screenshot.png")
+                    .to_vec(),
+                width: 900,
+                height: 560,
             })
         }
     }
@@ -146,13 +156,11 @@ mod tests {
             .unwrap()
             .ask(&Assistant, Some(&screen), "Search")
             .await;
-        assert_eq!(
+        assert!(matches!(
             outcome,
-            Outcome::Answer {
-                text: "Top right".into(),
-                used_screen: true
-            }
-        );
+            Outcome::Answer {text, used_screen: true, marker: Some(png)}
+                if text == "Top right" && png.starts_with("iVBOR")
+        ));
         assert_eq!(screen.0.load(Ordering::Relaxed), 1);
 
         let outcome = chat
@@ -170,7 +178,8 @@ mod tests {
             outcome,
             Outcome::Answer {
                 text: "Done".into(),
-                used_screen: false
+                used_screen: false,
+                marker: None
             }
         );
     }
@@ -188,7 +197,8 @@ mod tests {
             outcome,
             Outcome::Answer {
                 text: "No image needed".into(),
-                used_screen: false
+                used_screen: false,
+                marker: None
             }
         );
         assert_eq!(screen.0.load(Ordering::Relaxed), 0);
@@ -216,7 +226,8 @@ mod tests {
             outcome,
             Outcome::Answer {
                 text: "Done".into(),
-                used_screen: false
+                used_screen: false,
+                marker: None
             }
         );
     }

@@ -5,7 +5,7 @@ mod tests;
 use anyhow::{Context, Result, ensure};
 use app_server::AppServer;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lookout::{Decision, Exchange, Frame, Model, View};
+use lookout::{Decision, Exchange, Frame, Model, Point, View};
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::timeout;
@@ -24,6 +24,13 @@ struct ActiveTurn {
 struct ScreenRequest {
     turn: ActiveTurn,
     request_id: Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    x: u32,
+    y: u32,
 }
 
 impl CodexTurn {
@@ -55,12 +62,13 @@ impl CodexTurn {
                 ActiveTurn::start(AppServer::launch()?, history, question, can_observe).await?
             }
         };
-        self.listen(turn, can_observe).await
+        self.listen(turn, view).await
     }
 
-    async fn listen(&self, mut turn: ActiveTurn, can_observe: bool) -> Result<Decision> {
+    async fn listen(&self, mut turn: ActiveTurn, view: View<'_>) -> Result<Decision> {
         let mut streaming = None;
         let mut answer = None;
+        let mut point = None;
         loop {
             let message = turn.server.receive().await?;
             let params = &message["params"];
@@ -69,27 +77,49 @@ impl CodexTurn {
                 .context("Unexpected Codex response")?;
             if let Some(id) = message.get("id") {
                 ensure!(
-                    can_observe
-                        && method == "item/tool/call"
+                    method == "item/tool/call"
                         && turn.matches(params)
-                        && params["tool"] == "observe_screen"
                         && params["namespace"].is_null()
-                        && params["arguments"] == json!({})
                         && (id.is_string() || id.is_number()),
                     "Unexpected Codex tool request"
                 );
-                *self.pending.lock().unwrap() = Some(ScreenRequest {
-                    turn,
-                    request_id: id.clone(),
-                });
-                return Ok(Decision::Observe);
+                match (view, params["tool"].as_str()) {
+                    (View::Available, Some("observe_screen"))
+                        if params["arguments"] == json!({}) =>
+                    {
+                        *self.pending.lock().unwrap() = Some(ScreenRequest {
+                            turn,
+                            request_id: id.clone(),
+                        });
+                        return Ok(Decision::Observe);
+                    }
+                    (View::Observed(frame), Some("point_on_screen")) if point.is_none() => {
+                        let Marker { x, y } = serde_json::from_value(params["arguments"].clone())?;
+                        ensure!(
+                            x < frame.width && y < frame.height,
+                            "Marker outside screenshot"
+                        );
+                        point = Some(Point { x, y });
+                        turn.complete_tool(
+                            id,
+                            "Point recorded. Describe where it is in one sentence.",
+                        )
+                        .await?;
+                    }
+                    _ => anyhow::bail!("Unexpected Codex tool request"),
+                }
+                continue;
             }
             if method == "turn/completed"
                 && params["threadId"] == turn.thread_id
                 && params["turn"]["id"] == turn.turn_id
             {
                 ensure!(params["turn"]["status"] == "completed", "Codex turn failed");
-                return Ok(Decision::Answer(answer.context("No final Codex answer")?));
+                let text = answer.context("No final Codex answer")?;
+                return Ok(match point {
+                    Some(point) => Decision::Point(point, text),
+                    None => Decision::Answer(text),
+                });
             }
             if !turn.matches(params) {
                 continue;
@@ -183,6 +213,13 @@ impl ActiveTurn {
                 "type":"function", "name":"observe_screen",
                 "description":"Request one screenshot of the current desktop. Available once.",
                 "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+            }, {
+                "type":"function", "name":"point_on_screen",
+                "description":"After observe_screen, mark one visible target in the screenshot. Use zero-based pixel coordinates from the top left. This never clicks.",
+                "inputSchema":{
+                    "type":"object", "additionalProperties":false, "required":["x","y"],
+                    "properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}}
+                }
             }]);
         }
         let started = server.request("thread/start", params).await?;
@@ -231,6 +268,13 @@ impl ActiveTurn {
         })
     }
 
+    async fn complete_tool(&mut self, id: &Value, text: &str) -> Result<()> {
+        let response = json!({
+            "id": id, "result": {"success": true, "contentItems": [{"type": "inputText", "text": text}]}
+        });
+        self.server.send(response).await
+    }
+
     fn matches(&self, params: &Value) -> bool {
         params["threadId"] == self.thread_id && params["turnId"] == self.turn_id
     }
@@ -254,14 +298,13 @@ impl ScreenRequest {
             attached["turnId"] == self.turn.turn_id,
             "Codex turn changed"
         );
-        let response = json!({
-            "id": self.request_id,
-            "result": {"success": true, "contentItems": [{
-                "type": "inputText",
-                "text": "Screen attached. Answer the original question using the image."
-            }]}
-        });
-        self.turn.server.send(response).await?;
+        let instructions = format!(
+            "Screen attached, {} by {} pixels. For a location question, call point_on_screen once at the center of the requested control if visible. Otherwise answer in text. Never guess a location.",
+            frame.width, frame.height
+        );
+        self.turn
+            .complete_tool(&self.request_id, &instructions)
+            .await?;
         Ok(self.turn)
     }
 }

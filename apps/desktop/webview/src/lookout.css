@@ -184,6 +184,25 @@ textarea::placeholder {
   margin-bottom: 6px;
 }
 
+.dismiss {
+  float: right;
+  width: auto;
+  height: 24px;
+  margin-left: 8px;
+  padding: 0 6px;
+  color: #b6bfbc;
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+.marker {
+  clear: both;
+  display: block;
+  max-width: 100%;
+  margin: 8px 0;
+  border-radius: 8px;
+}
+
 .compact section:has(.answer) {
   grid-template-rows: minmax(0, 1fr) 68px;
 }

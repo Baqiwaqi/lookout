@@ -16,6 +16,7 @@ export type Answer = {
   readonly question: string;
   readonly text: string;
   readonly usedScreen: boolean;
+  readonly marker: string | null;
 };
 
 type Props = {
@@ -68,7 +69,12 @@ function useQuestion({ onAnswer, onDelta }: Props) {
       if (result.kind === "error") setError(errors[result.code]);
       if (result.kind === "answer") {
         setDraft("");
-        onAnswer({ question: draft, text: result.text, usedScreen: result.used_screen });
+        onAnswer({
+          question: draft,
+          text: result.text,
+          usedScreen: result.used_screen,
+          marker: result.marker,
+        });
       }
     });
     active.current = stop;
