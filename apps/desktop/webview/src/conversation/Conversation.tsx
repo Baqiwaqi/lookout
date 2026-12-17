@@ -22,32 +22,23 @@ export function Conversation({ expanded }: { readonly expanded: boolean }) {
   }, [expanded]);
 
   return (
-    <section aria-label="Conversation">
-      {expanded && (
-        <div className="welcome">
-          <img src="/lookout.svg" alt="" width="54" height="42" />
-          <h1>What can I help with?</h1>
-          <p>Hold F8 to dictate · Draft only</p>
-        </div>
-      )}
-      <div className="composer">
-        <div className="draft">
-          {voice.error && <p role="alert">{voice.error}</p>}
-          <output>
-            {voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
-            {voice.status === "transcribing" && "Transcribing… Esc to cancel"}
-          </output>
-          <textarea
-            ref={question}
-            aria-label="Question"
-            placeholder="Ask Lookout…"
-            onInput={voice.clearError}
-          />
-        </div>
-        <Microphone voice={voice} />
-        <SendButton />
+    <div className="composer">
+      <div className="draft">
+        {voice.error && <p role="alert">{voice.error}</p>}
+        <output>
+          {voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
+          {voice.status === "transcribing" && "Transcribing… Esc to cancel"}
+        </output>
+        <textarea
+          ref={question}
+          aria-label="Question"
+          placeholder="Ask Lookout…"
+          onInput={voice.clearError}
+        />
       </div>
-    </section>
+      <Microphone voice={voice} />
+      <SendButton />
+    </div>
   );
 }
 

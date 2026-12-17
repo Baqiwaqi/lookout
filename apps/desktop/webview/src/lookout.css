@@ -206,7 +206,8 @@ aside p {
 }
 
 .expanded section {
-  grid-template-rows: 1fr auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr) auto;
   padding: 0 var(--gutter) var(--gutter);
 }
 
