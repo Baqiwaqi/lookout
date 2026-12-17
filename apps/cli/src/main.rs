@@ -117,20 +117,33 @@ async fn wait_for_ctrl_c(interrupts: &mut Signal) {
     }
 }
 
-async fn wait_for_reply(
+fn handle_error(error: anyhow::Error, interactive: bool) -> Result<()> {
+    if !interactive {
+        return Err(error);
+    }
+    eprintln!("Error: {error:#}");
+    Ok(())
+}
+
+async fn run_question(
     turn: impl Future<Output = Result<Reply>>,
     interrupts: &mut Signal,
     interactive: bool,
-) -> Result<Option<Reply>> {
-    tokio::select! {
+    output: Option<&Path>,
+) -> Result<()> {
+    let result = tokio::select! {
         biased;
         () = wait_for_ctrl_c(interrupts) => {
-            if !interactive {
-                anyhow::bail!("Cancelled");
+            if interactive {
+                return Ok(());
             }
-            Ok(None)
+            anyhow::bail!("Cancelled");
         }
-        reply = turn => reply.map(Some),
+        reply = turn => reply,
+    };
+    match result {
+        Ok(reply) => display_reply(reply, output),
+        Err(error) => handle_error(error, interactive),
     }
 }
 
@@ -157,9 +170,7 @@ async fn main() -> Result<()> {
             args.image.map(Source::File)
         };
         let turn = session.ask(&model, source.as_ref(), &question, progress);
-        if let Some(reply) = wait_for_reply(turn, &mut interrupts, interactive).await? {
-            display_reply(reply, args.output.as_deref())?;
-        }
+        run_question(turn, &mut interrupts, interactive, args.output.as_deref()).await?;
     }
     if !args.chat {
         return Ok(());
@@ -180,31 +191,21 @@ async fn main() -> Result<()> {
         };
         let Some(line) = line else { break };
         let line = line?;
-        let result = match chat_input::parse(&line, interactive) {
+        match chat_input::parse(&line, interactive) {
             Ok(ChatInput::Empty) => continue,
             Ok(ChatInput::Quit) => break,
-            Ok(ChatInput::Help) => {
-                eprintln!("{}", chat_input::HELP);
-                continue;
-            }
+            Ok(ChatInput::Help) => eprintln!("{}", chat_input::HELP),
             Ok(ChatInput::Clear) => {
                 session = Session::default();
                 if interactive {
                     eprintln!("History cleared");
                 }
-                continue;
             }
             Ok(ChatInput::Ask { question, source }) => {
                 let turn = session.ask(&model, source.as_ref(), question, progress);
-                wait_for_reply(turn, &mut interrupts, interactive).await
+                run_question(turn, &mut interrupts, interactive, None).await?;
             }
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(Some(reply)) => display_reply(reply, None)?,
-            Ok(None) => continue,
-            Err(error) if interactive => eprintln!("Error: {error:#}"),
-            Err(error) => return Err(error),
+            Err(error) => handle_error(error, interactive)?,
         }
     }
     Ok(())

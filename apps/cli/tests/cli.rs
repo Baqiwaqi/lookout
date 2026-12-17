@@ -213,6 +213,29 @@ fn chat_accepts_stdin_only_and_clears_history_before_the_next_request() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn chat_recovers_when_the_opening_image_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.png");
+    let (mut command, server) = fixture();
+    let (child, mut terminal) = interactive_chat(
+        command
+            .args(["--progress", "where?", "--image"])
+            .arg(missing),
+    );
+    request(&server).reply(json!({"action":"observe"}));
+
+    writeln!(terminal, "follow up\n/quit").unwrap();
+    expect_text(&server, "follow up", &[]).answer("continued");
+    let output = finish(child);
+    assert_eq!(output.stdout, b"continued\n");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Reading image"), "{stderr}");
+    assert!(stderr.contains("Error: "), "{stderr}");
+    assert!(stderr.contains("You> "), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn interrupting_an_image_question_keeps_history_and_expires_access() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.png");
