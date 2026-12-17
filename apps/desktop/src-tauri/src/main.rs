@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             conversation_ipc::ask,
             conversation_ipc::ask_with_screen,
             conversation_ipc::stop,
+            conversation_ipc::dismiss_overlay,
             speech_ipc::speech_settings,
             speech_ipc::set_speech_language,
             speech_ipc::select_speech_model,

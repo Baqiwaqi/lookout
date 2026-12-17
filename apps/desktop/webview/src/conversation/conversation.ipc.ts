@@ -17,3 +17,7 @@ export function ask(
 export function agentName() {
   return invoke<string>("agent_name");
 }
+
+export function dismissOverlay() {
+  void invoke<void>("dismiss_overlay").catch(() => null);
+}

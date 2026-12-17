@@ -5,6 +5,10 @@ use lookout::{Frame, Point};
 use std::{io::Cursor, path::Path};
 
 pub(super) fn load(path: &Path) -> Result<Frame> {
+    Ok(load_with_size(path)?.0)
+}
+
+pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
     let mut reader = ImageReader::with_format(
         std::io::BufReader::new(std::fs::File::open(path)?),
         ImageFormat::Png,
@@ -15,6 +19,7 @@ pub(super) fn load(path: &Path) -> Result<Frame> {
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode()?;
+    let size = (image.width(), image.height());
     let image = if image.width() > 1920 || image.height() > 1080 {
         image.thumbnail(1920, 1080)
     } else {
@@ -22,11 +27,14 @@ pub(super) fn load(path: &Path) -> Result<Frame> {
     };
     let mut png = Cursor::new(Vec::new());
     image.write_to(&mut png, ImageFormat::Png)?;
-    Ok(Frame {
-        png: png.into_inner(),
-        width: image.width(),
-        height: image.height(),
-    })
+    Ok((
+        Frame {
+            png: png.into_inner(),
+            width: image.width(),
+            height: image.height(),
+        },
+        size,
+    ))
 }
 
 fn draw_ring(image: &mut image::RgbaImage, point: &Point) {
@@ -101,6 +109,16 @@ mod tests {
             assert_eq!(crop.get_pixel(ring_x, ring_y).0, [255, 32, 64, 255]);
         }
         assert!(marked_preview(load(&path).unwrap(), &Point { x: 900, y: 1 }).is_err());
+    }
+
+    #[test]
+    fn keeps_original_dimensions_when_scaling_a_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tall.png");
+        image::RgbImage::new(240, 2160).save(&path).unwrap();
+        let (frame, size) = load_with_size(&path).unwrap();
+        assert_eq!(size, (240, 2160));
+        assert_eq!((frame.width, frame.height), (120, 1080));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 use crate::{
     conversation::{Conversation, Outcome},
+    desktop_overlay::{self, Layout},
     screen_consent,
 };
 use lookout_inference::{Chat, CodexTurn};
-use lookout_observation::Source;
+use lookout_observation::DesktopCapture;
 use serde::{Deserialize, Serialize};
 use std::env;
 use tauri::{Manager, Window, ipc::Channel};
@@ -55,7 +56,7 @@ impl From<Outcome> for AskOutcome {
             } => Self::Answer {
                 text,
                 used_screen,
-                marker,
+                marker: marker.map(|m| m.preview),
             },
             Outcome::Cancelled => Self::Cancelled,
             Outcome::CaptureFailed => Self::Error {
@@ -119,6 +120,11 @@ pub fn stop(state: tauri::State<'_, Conversation>, id: u32) {
     state.cancel(Some(id));
 }
 
+#[tauri::command]
+pub fn dismiss_overlay() {
+    desktop_overlay::dismiss();
+}
+
 fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, screen: bool) {
     let fail = |code| {
         let _ = outcome.send(AskOutcome::Error { code });
@@ -135,6 +141,7 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
     let Some(turn) = window.state::<Conversation>().start(outcome.id()) else {
         return fail(AskErrorCode::Busy);
     };
+    desktop_overlay::dismiss();
     let source = match capture_source(screen, || {
         window.is_focused().unwrap_or(false)
             && window
@@ -148,8 +155,10 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
             return;
         }
     };
+    let layout = source.as_ref().and_then(|_| Layout::current());
     tauri::async_runtime::spawn(async move {
-        let reply = match window.state::<Agent>().inner() {
+        let agent = window.state::<Agent>();
+        let reply = match agent.inner() {
             Agent::Codex => {
                 let stream = outcome.clone();
                 let codex = CodexTurn::new(move |delta| {
@@ -157,34 +166,47 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
                         text: delta.to_owned(),
                     });
                 });
-                match turn.ask(&codex, source.as_ref(), &request.question).await {
-                    Outcome::RequestFailed => AskOutcome::Error {
-                        code: AskErrorCode::CodexFailed,
-                    },
-                    reply => reply.into(),
-                }
+                turn.ask(&codex, source.as_ref(), &request.question).await
             }
-            Agent::Chat { model, .. } => turn
-                .ask(model, source.as_ref(), &request.question)
-                .await
-                .into(),
+            Agent::Chat { model, .. } => turn.ask(model, source.as_ref(), &request.question).await,
             Agent::Unconfigured => unreachable!(),
         };
-        let _ = outcome.send(reply);
+        if let Outcome::Answer {
+            marker: Some(marker),
+            ..
+        } = &reply
+            && let Some(layout) = layout
+            && let Some(size) = source.and_then(|s| s.original_size())
+            && let Some(position) = layout.locate(size, marker)
+        {
+            let parent = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                if let Ok(gtk) = parent.gtk_window() {
+                    desktop_overlay::show(&gtk, layout, position);
+                }
+            });
+        }
+        let result = match reply {
+            Outcome::RequestFailed if matches!(agent.inner(), Agent::Codex) => AskOutcome::Error {
+                code: AskErrorCode::CodexFailed,
+            },
+            reply => reply.into(),
+        };
+        let _ = outcome.send(result);
     });
 }
 
 fn capture_source(
     screen: bool,
     confirm: impl FnOnce() -> bool,
-) -> Result<Option<Source>, AskOutcome> {
+) -> Result<Option<DesktopCapture>, AskOutcome> {
     if !screen {
         return Ok(None);
     }
     if !confirm() {
         return Err(AskOutcome::Cancelled);
     }
-    Ok(Some(Source::Desktop))
+    Ok(Some(DesktopCapture::default()))
 }
 
 #[cfg(test)]
@@ -202,10 +224,7 @@ mod tests {
             capture_source(true, || false),
             Err(AskOutcome::Cancelled)
         ));
-        assert!(matches!(
-            capture_source(true, || true),
-            Ok(Some(Source::Desktop))
-        ));
+        assert!(matches!(capture_source(true, || true), Ok(Some(_))));
     }
 
     #[test]

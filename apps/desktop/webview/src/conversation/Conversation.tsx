@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Microphone, usePushToTalk } from "../voice/PushToTalk";
-import { ask } from "./conversation.ipc";
+import { ask, dismissOverlay } from "./conversation.ipc";
 import type { AskErrorCode } from "./conversation.generated";
 
 const errors: Record<AskErrorCode, string> = {
@@ -144,16 +144,17 @@ type Key = Readonly<Pick<React.KeyboardEvent, "key" | "shiftKey" | "repeat" | "p
 export function Conversation(props: Props) {
   const turn = useQuestion(props);
   const { question, pending } = turn;
-  const cancel = React.useEffectEvent(turn.cancel);
+  const escapeAction = React.useEffectEvent(pending ? turn.cancel : dismissOverlay);
   React.useEffect(() => {
     function escape(event: Readonly<Pick<KeyboardEvent, "key">>) {
-      if (pending && event.key === "Escape") cancel();
+      if (event.key !== "Escape") return;
+      escapeAction();
     }
     window.addEventListener("keydown", escape);
     return () => {
       window.removeEventListener("keydown", escape);
     };
-  }, [pending]);
+  }, []);
 
   React.useLayoutEffect(() => {
     if (!pending) question.current?.focus();

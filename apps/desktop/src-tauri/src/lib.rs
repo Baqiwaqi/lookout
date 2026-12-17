@@ -1,6 +1,7 @@
 pub mod click_confirmation;
 pub mod conversation;
 pub mod conversation_ipc;
+mod desktop_overlay;
 pub mod dictation_ipc;
 mod screen_consent;
 pub mod speech;

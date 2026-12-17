@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Conversation, type Answer } from "./conversation/Conversation";
-import { agentName } from "./conversation/conversation.ipc";
+import { agentName, dismissOverlay } from "./conversation/conversation.ipc";
 import { closeWindow, resizeWindow } from "./window.ipc";
 import "./lookout.css";
 import { SpeechModels } from "./settings/SpeechModels";
@@ -162,6 +162,7 @@ function useReplies() {
     setPreview((current) => (delta === null ? "" : current + delta));
   }
   function dismiss() {
+    dismissOverlay();
     setAnswer((current) => current && { ...current, marker: null });
   }
   const hasMarker = Boolean(answer?.marker);

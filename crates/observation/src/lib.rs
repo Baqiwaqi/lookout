@@ -1,6 +1,7 @@
 mod gnome_capture;
 mod png;
 
+pub use gnome_capture::DesktopCapture;
 pub use png::{mark, marked_preview};
 
 use anyhow::Result;
@@ -16,7 +17,7 @@ impl Capture for Source {
     async fn capture(&self) -> Result<Frame> {
         match self {
             Source::File(path) => png::load(path),
-            Source::Desktop => gnome_capture::capture().await,
+            Source::Desktop => DesktopCapture::default().capture().await,
         }
     }
 }
