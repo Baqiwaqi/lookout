@@ -61,7 +61,7 @@ History excludes images and coordinates. A reply or highlight label may contain 
 | [crates/observation](crates/observation/src/lib.rs) | [Captures the desktop](crates/observation/src/gnome_capture.rs) and [reads and marks images](crates/observation/src/png.rs). |
 | [apps/cli](apps/cli/src/main.rs) | Handles flags, [chat commands](apps/cli/src/chat_input.rs), consent and terminal output. |
 | [apps/desktop/webview](apps/desktop/webview/.oxlintrc.json) | Oxlint restricts Tauri imports to `*.ipc.ts` files. |
-| [apps/desktop/src-tauri](apps/desktop/src-tauri/AGENTS.md) | The native desktop host will go here. |
+| [apps/desktop/src-tauri](apps/desktop/README.md#run-the-window) | Opens the Linux desktop window and embeds the webview. |
 | [evaluations/runner](evaluations/runner/src/main.rs) | Runs [scenarios](evaluations/scenarios) through the assistant and [scores replies](evaluations/runner/src/report.rs). |
 
 The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies. The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
@@ -96,7 +96,7 @@ To add a case, copy [find-search](evaluations/scenarios/find-search) into a new 
 
 ## Checks
 
-The Rust tests use fake adapters, generated images and a loopback server. They run offline once Cargo has fetched the dependencies. Run `cargo test --locked -p lookout-assistant` for the assistant alone.
+The Rust tests use fake adapters, generated images and a loopback server. Run `cargo test --locked -p lookout-assistant` for the assistant alone. Workspace checks require the [desktop prerequisites and built webview](apps/desktop/README.md#run-the-window).
 
 ```sh
 cargo fmt --all --check

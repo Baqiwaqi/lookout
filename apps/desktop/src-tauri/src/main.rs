@@ -1,0 +1,40 @@
+use lookout_desktop::{dictation_ipc, speech::Dictation, speech_ipc};
+use tauri::{Manager, WindowEvent};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--transcribe") {
+        let model = args.next().ok_or("Missing speech model")?;
+        let language = args.next().ok_or("Missing language")?;
+        return lookout_desktop::speech::whisper::transcribe(
+            std::path::Path::new(&model),
+            language.to_str().ok_or("Invalid language")?,
+        );
+    }
+    tauri::Builder::default()
+        .manage(speech_ipc::Download::default())
+        .manage(Dictation::default())
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                WindowEvent::Focused(false)
+                    | WindowEvent::Destroyed
+                    | WindowEvent::CloseRequested { .. }
+            ) {
+                window.state::<Dictation>().cancel();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            speech_ipc::speech_settings,
+            speech_ipc::set_speech_language,
+            speech_ipc::select_speech_model,
+            speech_ipc::download_speech_model,
+            speech_ipc::cancel_speech_download,
+            speech_ipc::remove_speech_model,
+            dictation_ipc::start_dictation,
+            dictation_ipc::release_dictation,
+            dictation_ipc::cancel_dictation,
+        ])
+        .run(tauri::generate_context!())?;
+    Ok(())
+}
