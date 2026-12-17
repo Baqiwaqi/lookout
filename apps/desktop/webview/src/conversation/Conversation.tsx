@@ -1,6 +1,6 @@
 import * as React from "react";
 
-export function Conversation() {
+export function Conversation({ expanded }: { readonly expanded: boolean }) {
   const question = React.useRef<HTMLTextAreaElement>(null);
 
   React.useEffect(() => {
@@ -8,13 +8,22 @@ export function Conversation() {
   }, []);
 
   return (
-    <div className="composer">
-      <textarea ref={question} aria-label="Question" rows={1} placeholder="Ask Lookout…" />
-      <button className="send" type="button" disabled aria-label="Send" title="No model connected">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 20V4m-7 7 7-7 7 7" />
-        </svg>
-      </button>
-    </div>
+    <section aria-label="Conversation">
+      {expanded && (
+        <div className="welcome">
+          <img src="/lookout.svg" alt="" width="54" height="42" />
+          <h1>What can I help with?</h1>
+          <p>Draft only · No model connected</p>
+        </div>
+      )}
+      <div className="composer">
+        <textarea ref={question} aria-label="Question" rows={expanded ? 3 : 1} placeholder="Ask Lookout…" />
+        <button className="send" type="button" disabled aria-label="Send" title="No model connected">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 20V4m-7 7 7-7 7 7" />
+          </svg>
+        </button>
+      </div>
+    </section>
   );
 }

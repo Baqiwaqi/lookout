@@ -3,7 +3,39 @@ import { Conversation } from "./conversation/Conversation";
 import { closeWindow } from "./window.ipc";
 import "./lookout.css";
 
+const panel = window.matchMedia("(min-height: 360px)");
+
+function watchPanel(notify: () => void) {
+  panel.addEventListener("change", notify);
+  return () => {
+    panel.removeEventListener("change", notify);
+  };
+}
+
+function Sidebar() {
+  return (
+    <aside>
+      <button type="button" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 4v16M4 12h16" />
+        </svg>
+        New chat
+      </button>
+      <h2>Conversations</h2>
+      <p>No conversations yet</p>
+      <button type="button" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m10 2-.8 2.6-2 .9-2.6-.7-2 3.5 1.9 1.9v3.6l-1.9 1.9 2 3.5 2.6-.7 2 .9L10 22h4l.8-2.6 2-.9 2.6.7 2-3.5-1.9-1.9v-3.6l1.9-1.9-2-3.5-2.6.7-2-.9L14 2z" />
+          <circle cx="12" cy="12" r="3.5" />
+        </svg>
+        Settings
+      </button>
+    </aside>
+  );
+}
+
 export function Lookout() {
+  const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
   const [error, setError] = React.useState("");
 
   function close() {
@@ -13,7 +45,7 @@ export function Lookout() {
   }
 
   return (
-    <main>
+    <main className={expanded ? "expanded" : "compact"}>
       <header data-tauri-drag-region="">
         <div className="brand">
           <img src="/lookout.svg" alt="" width="34" height="27" />
@@ -26,7 +58,8 @@ export function Lookout() {
           </svg>
         </button>
       </header>
-      <Conversation />
+      {expanded && <Sidebar />}
+      <Conversation expanded={expanded} />
     </main>
   );
 }
