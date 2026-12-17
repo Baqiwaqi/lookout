@@ -12,6 +12,10 @@ name = "dependencies"
 path = "dependencies.rs"
 
 [[test]]
+name = "desktop"
+path = "desktop.rs"
+
+[[test]]
 name = "no_comments"
 path = "no_comments.rs"
 

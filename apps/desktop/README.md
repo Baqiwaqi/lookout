@@ -42,7 +42,8 @@ apps/desktop/
 │   ├── capabilities/main.json
 │   └── src/
 │       ├── lib.rs
-│       └── conversation.rs
+│       ├── conversation.rs
+│       └── conversation_ipc.rs
 └── webview/src/
     ├── Lookout.tsx
     ├── window.ipc.ts
@@ -56,10 +57,12 @@ apps/desktop/
 ```
 
 The [native host](src-tauri/AGENTS.md) wires the window and model in `lib.rs`.
-`conversation.rs` owns the commands, Rust payloads and active turn for each
-chat. It calls [`Session::ask`](../../crates/assistant/src/session.rs) without
-a capture source. Each session chooses which successful exchanges to send
-to the model.
+`conversation.rs` owns each chat's session and active turn. It calls
+[`Session::ask`](../../crates/assistant/src/session.rs) without a capture source.
+The [Rust architecture check](../../tools/architecture/desktop.rs) keeps
+Tauri commands and IPC references out of this module. Define commands and
+payloads in `conversation_ipc.rs` and generate `conversation.generated.ts`
+from those payloads.
 
 In the [webview](webview/AGENTS.md), `Lookout.tsx` controls layout and
 selection. `conversation/` owns drafts and visible exchanges keyed by chat.
