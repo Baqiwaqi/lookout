@@ -1,6 +1,6 @@
 # Lookout
 
-Lookout answers questions about your Linux desktop in the terminal. Share a screenshot and it can point out a button or explain an error. It cannot click or type.
+Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. Lookout cannot click or type.
 
 ## Ask a question
 
