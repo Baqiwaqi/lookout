@@ -29,8 +29,6 @@ pub enum AskErrorCode {
 mod tests {
     use super::*;
     use serde_json::{from_value, json};
-    use std::{fs, path::Path};
-    use ts_rs::{Config, TS};
 
     #[test]
     fn webview_can_send_only_the_question() {
@@ -44,31 +42,5 @@ mod tests {
         ] {
             assert!(AskRequest::deserialize(&input).is_err(), "{input}");
         }
-    }
-
-    fn typescript_bindings() -> String {
-        let config = Config::default();
-        [
-            AskRequest::decl(&config),
-            AskOutcome::decl(&config),
-            AskErrorCode::decl(&config),
-        ]
-        .map(|declaration| format!("export {declaration}\n"))
-        .join("\n")
-    }
-
-    #[test]
-    fn conversation_bindings_match_rust() {
-        let bindings = typescript_bindings();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../webview/src/conversation/conversation.generated.ts");
-        if std::env::var("LOOKOUT_GENERATE_BINDINGS").as_deref() == Ok("1") {
-            fs::write(&path, &bindings).unwrap();
-        }
-        assert_eq!(
-            fs::read_to_string(path).expect("Run npm run generate:ipc in apps/desktop/webview"),
-            bindings,
-            "Run npm run generate:ipc in apps/desktop/webview"
-        );
     }
 }

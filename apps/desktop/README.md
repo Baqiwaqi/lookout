@@ -11,6 +11,7 @@ From the repository root, run
 ```sh
 cd apps/desktop/webview
 npm ci --ignore-scripts
+npm run prepare
 npm run desktop
 ```
 
