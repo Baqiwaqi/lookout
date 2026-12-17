@@ -1,13 +1,17 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AskOutcome, AskRequest } from "./conversation.generated";
+import type { AskOutcome, AskRequest, LiveStatus } from "./conversation.generated";
 
 export function ask(
   request: Readonly<AskRequest>,
   screen: boolean,
+  liveId: number | null,
   receive: (result: Readonly<AskOutcome>) => void,
 ) {
   const outcome = new Channel<AskOutcome>(receive);
-  const started = invoke<void>(screen ? "ask_with_screen" : "ask", { request, outcome });
+  const started =
+    screen && liveId !== null
+      ? invoke<void>("ask_live", { request, outcome, id: liveId })
+      : invoke<void>(screen ? "ask_with_screen" : "ask", { request, outcome });
   started.catch(() => {
     receive({ kind: "error", code: "request_failed" });
   });
@@ -20,4 +24,13 @@ export function agentName() {
 
 export function dismissOverlay() {
   void invoke<void>("dismiss_overlay").catch(() => null);
+}
+
+export function startLive(receive: (value: Readonly<LiveStatus>) => void) {
+  const status = new Channel<LiveStatus>(receive);
+  return { id: status.id, started: invoke<boolean>("start_live", { status }) };
+}
+
+export function stopLive(id: number) {
+  return invoke<void>("stop_live", { id });
 }

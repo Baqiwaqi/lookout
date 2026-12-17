@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Conversation, type Answer } from "./conversation/Conversation";
+import { LiveScreen, useLiveScreen, type Live } from "./conversation/LiveScreen";
 import { agentName, dismissOverlay } from "./conversation/conversation.ipc";
 import { closeWindow, resizeWindow } from "./window.ipc";
 import "./lookout.css";
@@ -82,7 +83,9 @@ function AgentName() {
 function WindowHeader({
   expanded,
   compactHeight,
+  live,
 }: {
+  readonly live: Live;
   readonly expanded: boolean;
   readonly compactHeight: number;
 }) {
@@ -97,6 +100,7 @@ function WindowHeader({
         <AgentName />
       </div>
       {error && <span role="alert">{error}</span>}
+      <LiveScreen live={live} />
       <button type="button" aria-label={sizeLabel} title={sizeLabel} onClick={resize}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path
@@ -117,14 +121,16 @@ function WindowHeader({
   );
 }
 
-function Welcome({ canDictate }: { readonly canDictate: boolean }) {
+function Welcome({ canDictate, live }: { readonly canDictate: boolean; readonly live: boolean }) {
   return (
     <div className="welcome">
       <img src="/lookout.svg" alt="" width="54" height="42" />
       <h1>What can I help with?</h1>
       <p>
         {canDictate
-          ? "Hold F8 to dictate · Enter sends text only"
+          ? live
+            ? "Hold F8 to dictate · Enter uses Live screen"
+            : "Hold F8 to dictate · Enter sends text only"
           : "Choose a speech model in Settings to use F8."}
       </p>
     </div>
@@ -173,13 +179,14 @@ function useReplies() {
 export function Lookout() {
   const { preview, answer, onDelta, onAnswer, dismiss, compactHeight } = useReplies();
   const library = useSpeechModels();
+  const live = useLiveScreen();
   const [settings, showSettings] = React.useState(false);
   const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
   const canDictate = Boolean(library.settings?.selected) || library.settings?.external === true;
 
   return (
     <main className={expanded ? "expanded" : "compact"}>
-      <WindowHeader expanded={expanded} compactHeight={compactHeight} />
+      <WindowHeader live={live} expanded={expanded} compactHeight={compactHeight} />
       {expanded && (
         <Sidebar
           open={settings}
@@ -203,9 +210,15 @@ export function Lookout() {
         ) : answer ? (
           <Reply answer={answer} dismiss={dismiss} key={answer.question + answer.text} />
         ) : (
-          expanded && <Welcome canDictate={canDictate} />
+          expanded && <Welcome live={live.id !== null} canDictate={canDictate} />
         )}
-        <Conversation expanded={expanded} onAnswer={onAnswer} onDelta={onDelta} />
+        <Conversation
+          liveId={live.id}
+          liveError={live.error}
+          expanded={expanded}
+          onAnswer={onAnswer}
+          onDelta={onDelta}
+        />
       </section>
     </main>
   );

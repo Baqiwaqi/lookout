@@ -3,6 +3,8 @@ pub mod conversation;
 pub mod conversation_ipc;
 mod desktop_overlay;
 pub mod dictation_ipc;
+pub mod live_screen;
+pub mod live_screen_ipc;
 mod screen_consent;
 pub mod speech;
 pub mod speech_ipc;
@@ -12,6 +14,7 @@ mod tests {
     use crate::{
         conversation_ipc::{AskErrorCode, AskOutcome, AskRequest},
         dictation_ipc::DictationOutcome,
+        live_screen_ipc::LiveStatus,
         speech::Language,
         speech_ipc::{SpeechModel, SpeechSettings},
     };
@@ -27,6 +30,7 @@ mod tests {
                 AskRequest::decl(&config),
                 AskOutcome::decl(&config),
                 AskErrorCode::decl(&config),
+                LiveStatus::decl(&config),
             ],
         );
         check_bindings(

@@ -309,3 +309,43 @@ h1 {
     gap: 6px;
   }
 }
+
+.live {
+  width: auto;
+  flex-shrink: 0;
+  gap: 7px;
+  padding: 0 10px;
+  border: var(--border);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.live svg {
+  width: 17px;
+}
+
+.sharing {
+  color: #ffbeb1;
+  background: #ff8b7614;
+  border-color: #ff8b7659;
+  font-variant-numeric: tabular-nums;
+}
+
+.sharing::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff8b76;
+}
+
+.sharing strong {
+  padding-left: 8px;
+  border-left: var(--border);
+}
+
+@media (max-width: 520px) {
+  .agent {
+    display: none;
+  }
+}

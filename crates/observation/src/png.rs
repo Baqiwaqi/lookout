@@ -20,6 +20,10 @@ pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
     reader.limits(limits);
     let image = reader.decode()?;
     let size = (image.width(), image.height());
+    Ok((encode(image)?, size))
+}
+
+pub(super) fn encode(image: image::DynamicImage) -> Result<Frame> {
     let image = if image.width() > 1920 || image.height() > 1080 {
         image.thumbnail(1920, 1080)
     } else {
@@ -27,14 +31,11 @@ pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
     };
     let mut png = Cursor::new(Vec::new());
     image.write_to(&mut png, ImageFormat::Png)?;
-    Ok((
-        Frame {
-            png: png.into_inner(),
-            width: image.width(),
-            height: image.height(),
-        },
-        size,
-    ))
+    Ok(Frame {
+        png: png.into_inner(),
+        width: image.width(),
+        height: image.height(),
+    })
 }
 
 fn draw_ring(image: &mut image::RgbaImage, point: &Point) {

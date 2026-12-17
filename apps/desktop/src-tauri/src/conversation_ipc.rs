@@ -1,13 +1,15 @@
 use crate::{
     conversation::{Conversation, Outcome},
     desktop_overlay::{self, Layout},
+    live_screen::LiveScreen,
     screen_consent,
 };
 use lookout_inference::{Chat, CodexTurn};
 use lookout_observation::DesktopCapture;
 use serde::{Deserialize, Serialize};
-use std::env;
+use std::{env, time::Instant};
 use tauri::{Manager, Window, ipc::Channel};
+use tokio::sync::watch;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -43,6 +45,7 @@ pub enum AskErrorCode {
     ModelNotConfigured,
     CodexFailed,
     CaptureFailed,
+    LiveUnavailable,
     RequestFailed,
 }
 
@@ -76,6 +79,14 @@ pub enum Agent {
 }
 
 impl Agent {
+    pub(crate) fn server(&self) -> Option<&str> {
+        match self {
+            Self::Codex => Some("OpenAI via Codex"),
+            Self::Chat { server, .. } => Some(server),
+            Self::Unconfigured => None,
+        }
+    }
+
     pub fn configured() -> Self {
         match env::var("LOOKOUT_AGENT").as_deref() {
             Ok("codex") => return Self::Codex,
@@ -107,12 +118,23 @@ pub fn agent_name(agent: tauri::State<'_, Agent>) -> &'static str {
 
 #[tauri::command]
 pub fn ask(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
-    start(window, request, outcome, false);
+    start(window, request, outcome, Sharing::Off);
 }
 
 #[tauri::command]
 pub fn ask_with_screen(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
-    start(window, request, outcome, true);
+    start(window, request, outcome, Sharing::Once);
+}
+
+enum Sharing {
+    Off,
+    Once,
+    Live(u32),
+}
+
+#[tauri::command]
+pub fn ask_live(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, id: u32) {
+    start(window, request, outcome, Sharing::Live(id));
 }
 
 #[tauri::command]
@@ -125,7 +147,7 @@ pub fn dismiss_overlay() {
     desktop_overlay::dismiss();
 }
 
-fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, screen: bool) {
+fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, sharing: Sharing) {
     let fail = |code| {
         let _ = outcome.send(AskOutcome::Error { code });
     };
@@ -133,43 +155,54 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
         return fail(AskErrorCode::EmptyQuestion);
     }
     let agent = window.state::<Agent>();
-    let server = match agent.inner() {
-        Agent::Codex => "OpenAI via Codex",
-        Agent::Chat { server, .. } => server.as_str(),
-        Agent::Unconfigured => return fail(AskErrorCode::ModelNotConfigured),
+    let Some(server) = agent.server() else {
+        return fail(AskErrorCode::ModelNotConfigured);
     };
     let Some(turn) = window.state::<Conversation>().start(outcome.id()) else {
         return fail(AskErrorCode::Busy);
     };
     desktop_overlay::dismiss();
-    let source = match capture_source(screen, || {
+    let access = sharing.authorize(&window.state::<LiveScreen>(), || {
         window.is_focused().unwrap_or(false)
             && window
                 .gtk_window()
                 .is_ok_and(|parent| screen_consent::confirm(&parent, server))
-    }) {
-        Ok(source) => source,
-        Err(cancelled) => {
+    });
+    let Access { source, revoked } = match access {
+        Ok(access) => access,
+        Err(reason) => {
             drop(turn);
-            let _ = outcome.send(cancelled);
+            let _ = outcome.send(reason);
             return;
         }
     };
     let layout = source.as_ref().and_then(|_| Layout::current());
     tauri::async_runtime::spawn(async move {
         let agent = window.state::<Agent>();
-        let reply = match agent.inner() {
-            Agent::Codex => {
-                let stream = outcome.clone();
-                let codex = CodexTurn::new(move |delta| {
-                    let _ = stream.send(AskOutcome::Delta {
-                        text: delta.to_owned(),
+        let ask = async {
+            match agent.inner() {
+                Agent::Codex => {
+                    let stream = outcome.clone();
+                    let codex = CodexTurn::new(move |delta| {
+                        let _ = stream.send(AskOutcome::Delta {
+                            text: delta.to_owned(),
+                        });
                     });
-                });
-                turn.ask(&codex, source.as_ref(), &request.question).await
+                    turn.ask(&codex, source.as_ref(), &request.question).await
+                }
+                Agent::Chat { model, .. } => {
+                    turn.ask(model, source.as_ref(), &request.question).await
+                }
+                Agent::Unconfigured => unreachable!(),
             }
-            Agent::Chat { model, .. } => turn.ask(model, source.as_ref(), &request.question).await,
-            Agent::Unconfigured => unreachable!(),
+        };
+        let reply = match revoked {
+            Some(mut stopped) => tokio::select! {
+                biased;
+                _ = stopped.changed() => Outcome::Cancelled,
+                result = ask => result,
+            },
+            None => ask.await,
         };
         if let Outcome::Answer {
             marker: Some(marker),
@@ -196,17 +229,37 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, scre
     });
 }
 
-fn capture_source(
-    screen: bool,
-    confirm: impl FnOnce() -> bool,
-) -> Result<Option<DesktopCapture>, AskOutcome> {
-    if !screen {
-        return Ok(None);
+#[derive(Default)]
+struct Access {
+    source: Option<DesktopCapture>,
+    revoked: Option<watch::Receiver<()>>,
+}
+
+impl Sharing {
+    fn authorize(
+        self,
+        live: &LiveScreen,
+        confirm: impl FnOnce() -> bool,
+    ) -> Result<Access, AskOutcome> {
+        match self {
+            Self::Off => Ok(Access::default()),
+            Self::Once if !confirm() => Err(AskOutcome::Cancelled),
+            Self::Once => Ok(Access {
+                source: Some(DesktopCapture::default()),
+                revoked: None,
+            }),
+            Self::Live(id) => {
+                let (frame, revoked) =
+                    live.snapshot(id, Instant::now()).ok_or(AskOutcome::Error {
+                        code: AskErrorCode::LiveUnavailable,
+                    })?;
+                Ok(Access {
+                    source: Some(DesktopCapture::live(frame)),
+                    revoked: Some(revoked),
+                })
+            }
+        }
     }
-    if !confirm() {
-        return Err(AskOutcome::Cancelled);
-    }
-    Ok(Some(DesktopCapture::default()))
 }
 
 #[cfg(test)]
@@ -216,15 +269,29 @@ mod tests {
 
     #[test]
     fn only_a_confirmed_screen_request_gets_a_capture_source() {
+        let live = LiveScreen::default();
+        let unexpected = || panic!("Unexpected prompt");
         assert!(matches!(
-            capture_source(false, || panic!("Unexpected prompt")),
-            Ok(None)
+            Sharing::Off.authorize(&live, unexpected),
+            Ok(Access { source: None, .. })
         ));
         assert!(matches!(
-            capture_source(true, || false),
+            Sharing::Once.authorize(&live, || false),
             Err(AskOutcome::Cancelled)
         ));
-        assert!(matches!(capture_source(true, || true), Ok(Some(_))));
+        assert!(matches!(
+            Sharing::Once.authorize(&live, || true),
+            Ok(Access {
+                source: Some(_),
+                revoked: None
+            })
+        ));
+        assert!(matches!(
+            Sharing::Live(1).authorize(&live, unexpected),
+            Err(AskOutcome::Error {
+                code: AskErrorCode::LiveUnavailable
+            })
+        ));
     }
 
     #[test]

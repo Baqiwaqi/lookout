@@ -21,6 +21,10 @@ Run `npm run build` in the same directory before Rust checks or after editing th
 ## Ask a question
 
 Type a question or hold F8 to dictate after you choose a speech model in Settings.
-Enter sends text only. **Ask with screen** lets the model request one screenshot
+By default, Enter sends text only. **Ask with screen** lets the model request one screenshot
 of your entire desktop. Lookout asks for permission first and uses `gnome-screenshot`.
 Press Escape to stop a reply and keep your draft.
+
+On X11, **Live screen** refreshes a local image of your entire desktop about once
+a second for up to 10 minutes. Enter lets the model request the latest image.
+Ctrl+Enter sends text only. Click **Stop** to end sharing.
