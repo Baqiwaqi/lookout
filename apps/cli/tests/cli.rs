@@ -1,106 +1,123 @@
 use image::RgbImage;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::{
+    net::sockopt::{Timeout, set_socket_timeout},
+    process::{Pid, Signal, kill_process},
+};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
-    process::{Command, Output, Stdio},
-    sync::mpsc::{self, Receiver},
+    net::{TcpListener, TcpStream},
+    process::{Child, Command, Output, Stdio},
     time::Duration,
 };
 
-fn fixture<const N: usize>(decisions: [Value; N]) -> (Command, Receiver<Value>) {
-    scripted_server(decisions.map(Response::Decision))
-}
+const TIMEOUT: Duration = Duration::from_secs(5);
 
-enum Response {
-    Decision(Value),
-    WaitForDisconnect,
-}
-
-fn scripted_server<const N: usize>(responses: [Response; N]) -> (Command, Receiver<Value>) {
+fn fixture() -> (Command, TcpListener) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    set_socket_timeout(&server, Timeout::Recv, Some(TIMEOUT)).unwrap();
     let url = format!("http://{}/v1", server.local_addr().unwrap());
-    let (sender, requests) = mpsc::channel();
-    std::thread::spawn(move || {
-        for response in responses {
-            let (mut socket, _) = server.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut reader = BufReader::new(&socket);
-            let mut size = None;
-            for line in reader.by_ref().lines() {
-                let line = line.unwrap();
-                if line.is_empty() {
-                    break;
-                }
-                if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
-                    size = Some(n.parse::<usize>().unwrap());
-                }
-            }
-            let mut buf = vec![0; size.unwrap()];
-            reader.read_exact(&mut buf).unwrap();
-            let mut body: Value = serde_json::from_slice(&buf).unwrap();
-            sender.send(body["messages"].take()).unwrap();
-            let Response::Decision(decision) = response else {
-                assert_eq!(reader.read(&mut [0]).unwrap(), 0);
-                continue;
-            };
-            let response =
-                json!({"choices":[{"message":{"content":decision.to_string()}}]}).to_string();
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-                response.len(),
-                response
-            )
-            .unwrap();
-        }
-    });
     let mut command = Command::new(env!("CARGO_BIN_EXE_lookout"));
     command
         .env_remove("LOOKOUT_API_KEY")
         .env("NO_PROXY", "*")
-        .args(["--base-url", &url, "--model", "fixture"]);
-    (command, requests)
+        .args(["--base-url", &url, "--model", "fixture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    (command, server)
+}
+
+struct Request {
+    socket: TcpStream,
+    messages: Value,
+}
+
+fn request(server: &TcpListener) -> Request {
+    let (socket, _) = server.accept().expect("expected a model request");
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut reader = BufReader::new(&socket);
+    for line in reader.by_ref().lines() {
+        if line.unwrap().is_empty() {
+            break;
+        }
+    }
+    let mut body = serde_json::Deserializer::from_reader(reader)
+        .into_iter::<Value>()
+        .next()
+        .expect("missing request body")
+        .unwrap();
+    Request {
+        socket,
+        messages: body["messages"].take(),
+    }
+}
+
+fn expect_text(server: &TcpListener, question: &str, history: &[(&str, &str)]) -> Request {
+    let request = request(server);
+    let messages = request.messages.as_array().unwrap();
+    let instructions = messages[0]["content"].as_str().unwrap();
+    assert!(instructions.contains("No image access"));
+
+    let mut expected = Vec::new();
+    for (user, assistant) in history {
+        expected.push(json!({"role":"user","content":user}));
+        expected.push(json!({"role":"assistant","content":assistant}));
+    }
+    expected.push(json!({"role":"user","content":[{"type":"text","text":question}]}));
+    assert_eq!(&messages[1..], expected);
+    request
+}
+
+impl Request {
+    fn reply(mut self, decision: Value) {
+        let body = json!({"choices":[{"message":{"content":decision.to_string()}}]}).to_string();
+        write!(
+            self.socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+    }
+
+    fn answer(self, text: &str) {
+        self.reply(json!({"action":"answer","text":text}));
+    }
+
+    fn interrupt(mut self, child: &Child) {
+        kill_process(Pid::from_child(child), Signal::INT).unwrap();
+        let bytes = self
+            .socket
+            .read(&mut [0])
+            .expect("expected the CLI to disconnect");
+        assert_eq!(bytes, 0);
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn interactive_chat(command: &mut Command) -> (std::process::Child, std::fs::File) {
+fn interactive_chat(command: &mut Command) -> (Child, std::fs::File) {
     use rustix::pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt};
 
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
     let terminal = openpt(flags).unwrap();
     unlockpt(&terminal).unwrap();
     let input = ioctl_tiocgptpeer(&terminal, flags).unwrap();
-    let child = command
-        .arg("--chat")
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let child = command.arg("--chat").stdin(input).spawn().unwrap();
     (child, terminal.into())
 }
 
-fn chat(command: &mut Command, lines: &str) -> Output {
-    let mut child = command
-        .arg("--chat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+fn piped_chat(command: &mut Command, lines: &str) -> Child {
+    let mut child = command.arg("--chat").spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(lines.as_bytes()).unwrap();
     child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(lines.as_bytes())
-        .unwrap();
-    let result = child.wait_with_output().unwrap();
-    assert!(result.status.success(), "{result:?}");
-    result
+}
+
+fn finish(child: Child) -> Output {
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output
 }
 
 #[test]
@@ -109,27 +126,21 @@ fn png_roundtrip_with_local_chat_endpoint() {
     let input = dir.path().join("input.png");
     let output = dir.path().join("marked.png");
     RgbImage::new(80, 80).save(&input).unwrap();
-    let (mut command, requests) = fixture([
-        json!({"action":"observe"}),
-        json!({"action":"point","x":40,"y":40,"text":"Here"}),
-    ]);
-    let result = command
+    let (mut command, server) = fixture();
+    let child = command
         .args(["where?", "--image"])
         .arg(&input)
         .arg("--output")
         .arg(&output)
-        .output()
+        .spawn()
         .unwrap();
-    assert!(result.status.success(), "{:?}", result);
-    assert_eq!(
-        String::from_utf8(result.stdout).unwrap(),
-        "Here\n(40, 40) in 80 × 80\n"
-    );
-    assert!(result.stderr.is_empty());
-    let first = requests.try_recv().unwrap();
-    assert_eq!(first[1]["content"].as_array().unwrap().len(), 1);
-    let second = requests.try_recv().unwrap();
-    let parts = second[1]["content"].as_array().unwrap();
+
+    let first = request(&server);
+    assert_eq!(first.messages[1]["content"].as_array().unwrap().len(), 1);
+    first.reply(json!({"action":"observe"}));
+
+    let second = request(&server);
+    let parts = second.messages[1]["content"].as_array().unwrap();
     assert_eq!(parts.len(), 2);
     assert!(
         parts[1]["image_url"]["url"]
@@ -137,6 +148,14 @@ fn png_roundtrip_with_local_chat_endpoint() {
             .unwrap()
             .starts_with("data:image/png;base64,")
     );
+    second.reply(json!({"action":"point","x":40,"y":40,"text":"Here"}));
+
+    let result = finish(child);
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "Here\n(40, 40) in 80 × 80\n"
+    );
+    assert!(result.stderr.is_empty());
     let read = |path| image::open(path).unwrap().to_rgb8().get_pixel(52, 40).0;
     assert_eq!(read(input), [0, 0, 0]);
     assert_eq!(read(output), [255, 32, 64]);
@@ -147,15 +166,16 @@ fn chat_sends_only_text_after_a_highlight_and_reports_progress_on_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.png");
     RgbImage::new(80, 80).save(&input).unwrap();
-    let (mut command, requests) = fixture([
-        json!({"action":"observe"}),
-        json!({"action":"point","x":40,"y":40,"text":"Search"}),
-        json!({"action":"answer","text":"Find files"}),
-    ]);
-    let result = chat(
+    let (mut command, server) = fixture();
+    let child = piped_chat(
         command.args(["--progress", "where?", "--image"]).arg(input),
         "what does it do?\n/quit\nignored\n",
     );
+    request(&server).reply(json!({"action":"observe"}));
+    request(&server).reply(json!({"action":"point","x":40,"y":40,"text":"Search"}));
+    expect_text(&server, "what does it do?", &[("where?", "Search")]).answer("Find files");
+
+    let result = finish(child);
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
         "Search\n(40, 40) in 80 × 80\nFind files\n"
@@ -176,47 +196,19 @@ fn chat_sends_only_text_after_a_highlight_and_reports_progress_on_stderr() {
             "Turn completed",
         ]
     );
-    let follow_up = requests.try_iter().nth(2).unwrap();
-    assert!(
-        follow_up[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("No image access")
-    );
-    assert_eq!(
-        &follow_up.as_array().unwrap()[1..],
-        &[
-            json!({"role":"user","content":"where?"}),
-            json!({"role":"assistant","content":"Search"}),
-            json!({"role":"user","content":[{"type":"text","text":"what does it do?"}]}),
-        ]
-    );
 }
 
 #[test]
 fn chat_accepts_stdin_only_and_clears_history_before_the_next_request() {
-    let (mut command, requests) = fixture([
-        json!({"action":"answer","text":"one"}),
-        json!({"action":"answer","text":"two"}),
-        json!({"action":"answer","text":"three"}),
-        json!({"action":"answer","text":"fresh"}),
-    ]);
-    let result = chat(&mut command, "first\n\nsecond\nthird\n/clear\nnew\n");
+    let (mut command, server) = fixture();
+    let child = piped_chat(&mut command, "first\n\nsecond\nthird\n/clear\nnew\n");
+    expect_text(&server, "first", &[]).answer("one");
+    expect_text(&server, "second", &[("first", "one")]).answer("two");
+    expect_text(&server, "third", &[("first", "one"), ("second", "two")]).answer("three");
+    expect_text(&server, "new", &[]).answer("fresh");
+    let result = finish(child);
     assert_eq!(result.stdout, b"one\ntwo\nthree\nfresh\n");
     assert!(result.stderr.is_empty());
-    let messages: Vec<_> = requests.try_iter().collect();
-    assert_eq!(
-        &messages[2].as_array().unwrap()[1..],
-        &[
-            json!({"role":"user","content":"first"}),
-            json!({"role":"assistant","content":"one"}),
-            json!({"role":"user","content":"second"}),
-            json!({"role":"assistant","content":"two"}),
-            json!({"role":"user","content":[{"type":"text","text":"third"}]}),
-        ]
-    );
-    assert_eq!(messages[3].as_array().unwrap().len(), 2);
-    assert_eq!(messages[3][1]["content"][0]["text"], "new");
 }
 
 #[cfg(target_os = "linux")]
@@ -225,62 +217,39 @@ fn interrupting_an_image_question_keeps_history_and_expires_access() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.png");
     RgbImage::new(80, 80).save(&input).unwrap();
-    let (mut command, requests) = scripted_server([
-        Response::Decision(json!({"action":"answer","text":"remembered"})),
-        Response::Decision(json!({"action":"observe"})),
-        Response::WaitForDisconnect,
-        Response::Decision(json!({"action":"answer","text":"continued"})),
-    ]);
+    let (mut command, server) = fixture();
     let (child, mut terminal) = interactive_chat(command.args(["--progress", "first"]));
-    writeln!(terminal, "/image \"{}\" where?", input.display()).unwrap();
-    let next = || requests.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(next()[1]["content"][0]["text"], "first");
-    assert_eq!(next()[3]["content"][0]["text"], "where?");
-    assert_eq!(next()[3]["content"][1]["type"], "image_url");
-    kill_process(Pid::from_child(&child), Signal::INT).unwrap();
-    writeln!(terminal, "follow up\n/quit").unwrap();
+    expect_text(&server, "first", &[]).answer("remembered");
 
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    writeln!(terminal, "/image \"{}\" where?", input.display()).unwrap();
+    let question = request(&server);
+    assert_eq!(question.messages[3]["content"][0]["text"], "where?");
+    question.reply(json!({"action":"observe"}));
+    let image = request(&server);
+    assert_eq!(image.messages[3]["content"][1]["type"], "image_url");
+    image.interrupt(&child);
+
+    writeln!(terminal, "follow up\n/quit").unwrap();
+    expect_text(&server, "follow up", &[("first", "remembered")]).answer("continued");
+    let output = finish(child);
     assert_eq!(output.stdout, b"remembered\ncontinued\n");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.matches("Turn cancelled").count(), 1);
     assert!(stderr.contains("Turn cancelled\nYou> "), "{stderr}");
-    let follow_up = next();
-    assert!(
-        follow_up[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("No image access")
-    );
-    assert_eq!(
-        &follow_up.as_array().unwrap()[1..],
-        &[
-            json!({"role":"user","content":"first"}),
-            json!({"role":"assistant","content":"remembered"}),
-            json!({"role":"user","content":[{"type":"text","text":"follow up"}]}),
-        ]
-    );
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn opening_and_subsequent_questions_can_be_cancelled_without_progress() {
-    let (mut command, requests) = scripted_server([
-        Response::WaitForDisconnect,
-        Response::WaitForDisconnect,
-        Response::Decision(json!({"action":"answer","text":"done"})),
-    ]);
+    let (mut command, server) = fixture();
     let (child, mut terminal) = interactive_chat(command.arg("opening"));
-    for next in ["second", "third"] {
-        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(request.as_array().unwrap().len(), 2);
-        kill_process(Pid::from_child(&child), Signal::INT).unwrap();
-        writeln!(terminal, "{next}").unwrap();
-    }
+    expect_text(&server, "opening", &[]).interrupt(&child);
+    writeln!(terminal, "second").unwrap();
+    expect_text(&server, "second", &[]).interrupt(&child);
+    writeln!(terminal, "third").unwrap();
+    expect_text(&server, "third", &[]).answer("done");
     writeln!(terminal, "/quit").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let output = finish(child);
     assert_eq!(output.stdout, b"done\n");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.matches("Turn cancelled").count(), 2);
@@ -289,25 +258,14 @@ fn opening_and_subsequent_questions_can_be_cancelled_without_progress() {
 
 #[test]
 fn interrupt_exits_single_question_and_piped_chat() {
-    for argument in ["first", "--chat"] {
-        let (mut command, requests) = scripted_server([Response::WaitForDisconnect]);
-        let mut child = command
-            .arg(argument)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if argument == "--chat" {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"first\nsecond\n")
-                .unwrap();
-        }
-        requests.recv_timeout(Duration::from_secs(5)).unwrap();
-        kill_process(Pid::from_child(&child), Signal::INT).unwrap();
+    for piped in [false, true] {
+        let (mut command, server) = fixture();
+        let child = if piped {
+            piped_chat(&mut command, "first\nsecond\n")
+        } else {
+            command.arg("first").spawn().unwrap()
+        };
+        expect_text(&server, "first", &[]).interrupt(&child);
         let output = child.wait_with_output().unwrap();
         assert!(!output.status.success(), "{output:?}");
         assert!(output.stdout.is_empty());
