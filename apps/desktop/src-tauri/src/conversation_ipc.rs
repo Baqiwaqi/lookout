@@ -49,26 +49,26 @@ pub enum AskErrorCode {
     RequestFailed,
 }
 
-impl From<Outcome> for AskOutcome {
-    fn from(outcome: Outcome) -> Self {
-        match outcome {
-            Outcome::Answer {
-                text,
-                used_screen,
-                marker,
-            } => Self::Answer {
-                text,
-                used_screen,
-                marker: marker.map(|m| m.preview),
+fn outcome_without_marker(outcome: Outcome, codex: bool) -> AskOutcome {
+    match outcome {
+        Outcome::Answer {
+            text, used_screen, ..
+        } => AskOutcome::Answer {
+            text,
+            used_screen,
+            marker: None,
+        },
+        Outcome::Cancelled => AskOutcome::Cancelled,
+        Outcome::CaptureFailed => AskOutcome::Error {
+            code: AskErrorCode::CaptureFailed,
+        },
+        Outcome::RequestFailed => AskOutcome::Error {
+            code: if codex {
+                AskErrorCode::CodexFailed
+            } else {
+                AskErrorCode::RequestFailed
             },
-            Outcome::Cancelled => Self::Cancelled,
-            Outcome::CaptureFailed => Self::Error {
-                code: AskErrorCode::CaptureFailed,
-            },
-            Outcome::RequestFailed => Self::Error {
-                code: AskErrorCode::RequestFailed,
-            },
-        }
+        },
     }
 }
 
@@ -210,26 +210,42 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
             },
             None => ask.await,
         };
-        if let Outcome::Answer {
-            marker: Some(marker),
-            ..
-        } = &reply
-            && let Some(layout) = layout
-            && let Some(size) = source.and_then(|s| s.original_size())
-            && let Some(position) = layout.locate(size, marker)
-        {
-            let parent = window.clone();
-            let _ = window.run_on_main_thread(move || {
-                if let Ok(gtk) = parent.gtk_window() {
-                    desktop_overlay::show(&gtk, layout, position);
-                }
-            });
-        }
         let result = match reply {
-            Outcome::RequestFailed if matches!(agent.inner(), Agent::Codex) => AskOutcome::Error {
-                code: AskErrorCode::CodexFailed,
-            },
-            reply => reply.into(),
+            Outcome::Answer {
+                text,
+                used_screen,
+                highlight: Some(highlight),
+            } => {
+                if let Some(layout) = layout
+                    && let Some(size) = source.as_ref().and_then(DesktopCapture::original_size)
+                    && let Some(position) =
+                        layout.locate(size, &highlight.point, highlight.frame_size())
+                {
+                    let parent = window.clone();
+                    let _ = window.run_on_main_thread(move || {
+                        if let Ok(gtk) = parent.gtk_window() {
+                            desktop_overlay::show(&gtk, layout, position);
+                        }
+                    });
+                }
+                let marker = tokio::task::spawn_blocking(move || match source {
+                    Some(source) => source
+                        .marked_preview(highlight.frame, &highlight.point)
+                        .ok(),
+                    None => {
+                        lookout_observation::marked_preview(highlight.frame, &highlight.point).ok()
+                    }
+                })
+                .await
+                .ok()
+                .flatten();
+                AskOutcome::Answer {
+                    text,
+                    used_screen,
+                    marker,
+                }
+            }
+            reply => outcome_without_marker(reply, matches!(agent.inner(), Agent::Codex)),
         };
         let _ = outcome.send(result);
     });

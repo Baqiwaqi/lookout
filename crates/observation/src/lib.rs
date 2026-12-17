@@ -3,10 +3,10 @@ mod png;
 mod x11_capture;
 
 pub use png::{mark, marked_preview};
-pub use x11_capture::X11Frame;
+pub use x11_capture::{X11Capture, X11Frame};
 
 use anyhow::Result;
-use lookout::{Capture, Frame};
+use lookout::{Capture, Frame, Point};
 use std::{path::PathBuf, sync::OnceLock};
 
 #[derive(Default)]
@@ -18,7 +18,7 @@ pub struct DesktopCapture {
 impl DesktopCapture {
     pub fn live(frame: X11Frame) -> Self {
         Self {
-            original_size: OnceLock::from(frame.size),
+            original_size: OnceLock::from(frame.original_size()),
             live: Some(frame),
         }
     }
@@ -26,12 +26,19 @@ impl DesktopCapture {
     pub fn original_size(&self) -> Option<(u32, u32)> {
         self.original_size.get().copied()
     }
+
+    pub fn marked_preview(&self, frame: Frame, point: &Point) -> Result<String> {
+        if let Some(live) = &self.live {
+            return live.marked_preview(point);
+        }
+        png::marked_preview(frame, point)
+    }
 }
 
 impl Capture for DesktopCapture {
     async fn capture(&self) -> Result<Frame> {
-        if let Some(frame) = self.live.clone() {
-            return tokio::task::spawn_blocking(move || frame.encode()).await?;
+        if let Some(frame) = &self.live {
+            return Ok(frame.frame());
         }
         let (frame, size) = gnome_capture::capture().await?;
         self.original_size

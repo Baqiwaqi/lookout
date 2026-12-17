@@ -11,7 +11,7 @@ pub(super) fn image(frame: &Frame) -> Value {
 
 pub(super) fn instructions(frame: &Frame) -> String {
     format!(
-        "The attached desktop is {} by {} pixels. For a location question, give the center of the requested control in zero-based pixels from the top left. Ignore old Lookout rings and previews. Otherwise, or if the target is missing, set point to null. Never guess.",
+        "The attached desktop is {} by {} pixels. For a location question, give the center of the requested control in zero-based pixels from the top left and keep text brief (1-4 words). Ignore old Lookout rings and previews. Otherwise, or if the target is missing, set point to null. Never guess.",
         frame.width, frame.height
     )
 }
@@ -25,7 +25,7 @@ pub(super) fn schema() -> Value {
                  "properties":{"x":{"type":"integer"},"y":{"type":"integer"}}},
                 {"type":"null"}
             ]},
-            "text":{"type":"string"}
+            "text":{"type":"string","minLength":1}
         }
     })
 }

@@ -6,7 +6,7 @@ use crate::{
 };
 use gtk::{gdk, prelude::*};
 use lookout_inference::CodexTurn;
-use lookout_observation::X11Frame;
+use lookout_observation::X11Capture;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use tauri::{Manager, Window, ipc::Channel};
@@ -67,7 +67,12 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
 }
 
 async fn prepare(sender: mpsc::Sender<CodexTurn>) {
+    let mut first = true;
     while let Ok(slot) = sender.reserve().await {
+        if !first {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        first = false;
         let warm = tokio::time::timeout(Duration::from_secs(5), CodexTurn::prepare_direct()).await;
         slot.send(match warm {
             Ok(Ok(turn)) => turn,
@@ -82,12 +87,13 @@ async fn sample(
     start: Instant,
     direct: bool,
 ) -> LiveStatus {
+    let capture = X11Capture::default();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
         let taken = Instant::now();
-        let Ok(Ok(frame)) = tokio::time::timeout(Duration::from_secs(3), X11Frame::read()).await
+        let Ok(Ok(frame)) = tokio::time::timeout(Duration::from_secs(3), capture.read()).await
         else {
             return LiveStatus::Failed;
         };

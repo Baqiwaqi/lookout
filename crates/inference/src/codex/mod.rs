@@ -238,6 +238,7 @@ impl Thread {
             .as_str()
             .context("Missing Codex thread ID")?
             .to_owned();
+        server.verify_mcp_servers(&thread_id).await?;
         Ok(Self { server, thread_id })
     }
 
@@ -251,7 +252,6 @@ impl Thread {
             mut server,
             thread_id,
         } = self;
-        server.verify_mcp_servers(&thread_id).await?;
         let mut input = Vec::new();
         if !history.is_empty() {
             let exchanges: Vec<_> = history

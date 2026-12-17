@@ -183,14 +183,7 @@ async fn refuses_a_second_screen_request_in_the_same_turn() {
 async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
     let log = tempfile::NamedTempFile::new().unwrap();
     let server = fake_server("connected", FINAL, FINAL, log.path());
-    assert!(
-        Thread::open(server, true)
-            .await
-            .unwrap()
-            .start(&[], "Which file?", View::Available)
-            .await
-            .is_err()
-    );
+    assert!(Thread::open(server, true).await.is_err());
     let sent = requests(log.path());
     assert_eq!(
         sent[3]["params"]["config"]["mcp_servers"]["extra"],
@@ -244,8 +237,9 @@ async fn direct_screen_turn_uses_one_request_for_image_point_and_answer() {
         Decision::Observe
     ));
     let preparation = requests(log.path());
-    assert_eq!(preparation.len(), 4);
+    assert_eq!(preparation.len(), 5);
     assert_eq!(preparation[3]["method"], "thread/start");
+    assert_eq!(preparation[4]["method"], "mcpServerStatus/list");
     assert!(preparation[3]["params"].get("input").is_none());
     let reply = codex
         .decide(&[], "Where?", View::Observed(&frame))

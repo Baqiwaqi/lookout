@@ -18,21 +18,19 @@ pub(crate) struct Turn {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Marker {
-    pub preview: String,
+pub(crate) struct Highlight {
+    pub frame: Frame,
     pub point: Point,
-    pub frame_size: (u32, u32),
 }
 
-impl Marker {
-    fn new(frame: Frame, point: Point) -> Option<Self> {
-        let frame_size = (frame.width, frame.height);
-        let preview = lookout_observation::marked_preview(frame, &point).ok()?;
-        Some(Self {
-            preview,
-            point,
-            frame_size,
-        })
+impl Highlight {
+    pub(crate) fn frame_size(&self) -> (u32, u32) {
+        (self.frame.width, self.frame.height)
+    }
+
+    #[cfg(test)]
+    fn preview(self) -> Option<String> {
+        lookout_observation::marked_preview(self.frame, &self.point).ok()
     }
 }
 
@@ -41,7 +39,7 @@ pub(crate) enum Outcome {
     Answer {
         text: String,
         used_screen: bool,
-        marker: Option<Marker>,
+        highlight: Option<Highlight>,
     },
     Cancelled,
     CaptureFailed,
@@ -96,11 +94,11 @@ impl Turn {
             biased;
             _ = self.cancelled.changed() => Outcome::Cancelled,
             result = turn => match result {
-                Ok(Reply::Answer(text)) => Outcome::Answer {text, used_screen, marker: None},
+                Ok(Reply::Answer(text)) => Outcome::Answer {text, used_screen, highlight: None},
                 Ok(Reply::Highlight { frame, point, text }) => Outcome::Answer {
                     text,
                     used_screen,
-                    marker: Marker::new(frame, point),
+                    highlight: Some(Highlight { frame, point }),
                 },
                 Err(_) if capturing => Outcome::CaptureFailed,
                 Err(_) => Outcome::RequestFailed,
@@ -175,12 +173,18 @@ mod tests {
             .unwrap()
             .ask(&Assistant, Some(&screen), "Search")
             .await;
-        assert!(matches!(
-            outcome,
-            Outcome::Answer {text, used_screen: true, marker: Some(marker)}
-                if text == "Top right" && marker.preview.starts_with("iVBOR")
-                    && marker.point == Point { x: 2, y: 3 } && marker.frame_size == (900, 560)
-        ));
+        let Outcome::Answer {
+            text,
+            used_screen: true,
+            highlight: Some(highlight),
+        } = outcome
+        else {
+            panic!("Expected highlight outcome");
+        };
+        assert_eq!(text, "Top right");
+        assert_eq!(highlight.point, Point { x: 2, y: 3 });
+        assert_eq!(highlight.frame_size(), (900, 560));
+        assert!(highlight.preview().unwrap().starts_with("iVBOR"));
         assert_eq!(screen.0.load(Ordering::Relaxed), 1);
 
         let outcome = chat
@@ -199,7 +203,7 @@ mod tests {
             Outcome::Answer {
                 text: "Done".into(),
                 used_screen: false,
-                marker: None
+                highlight: None
             }
         );
     }
@@ -218,7 +222,7 @@ mod tests {
             Outcome::Answer {
                 text: "No image needed".into(),
                 used_screen: false,
-                marker: None
+                highlight: None
             }
         );
         assert_eq!(screen.0.load(Ordering::Relaxed), 0);
@@ -247,7 +251,7 @@ mod tests {
             Outcome::Answer {
                 text: "Done".into(),
                 used_screen: false,
-                marker: None
+                highlight: None
             }
         );
     }
