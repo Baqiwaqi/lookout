@@ -1,6 +1,8 @@
-use crate::{dictation::Dictation, local_speech::dictate};
+use crate::{
+    speech::{Dictation, Preferences, dictate},
+    speech_ipc,
+};
 use serde::Serialize;
-use std::{env, path::PathBuf};
 use tauri::{Manager, State, Window, ipc::Channel};
 
 #[derive(Serialize)]
@@ -20,14 +22,15 @@ pub fn start_dictation(
     if !window.is_focused().unwrap_or(false) {
         return Err("Focus Lookout to dictate.");
     }
-    let model = env::var_os("LOOKOUT_WHISPER_MODEL")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .ok_or("Set LOOKOUT_WHISPER_MODEL to a local model file.")?;
+    let root = speech_ipc::directory(&window)?;
+    let settings = Preferences::load(&root)?;
+    let model = settings
+        .model_path(&root)
+        .ok_or("Choose a speech model in Settings first.")?;
     let id = outcome.id();
     let released = window.state::<Dictation>().start(id)?;
     tauri::async_runtime::spawn(async move {
-        let result = dictate(&model, released).await;
+        let result = dictate(&model, settings.language, released).await;
         let message = if window.state::<Dictation>().remove(id) {
             match result {
                 Ok(text) => DictationOutcome::Transcript { text },

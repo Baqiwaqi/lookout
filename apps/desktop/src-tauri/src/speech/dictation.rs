@@ -10,7 +10,7 @@ struct Hold {
 pub struct Dictation(Mutex<Option<Hold>>);
 
 impl Dictation {
-    pub(super) fn start(&self, id: u32) -> Result<watch::Receiver<bool>, &'static str> {
+    pub(crate) fn start(&self, id: u32) -> Result<watch::Receiver<bool>, &'static str> {
         let mut active = self.0.lock().unwrap();
         if active.is_some() {
             return Err("Dictation already in progress.");
@@ -20,7 +20,7 @@ impl Dictation {
         Ok(receiver)
     }
 
-    pub(super) fn release(&self, id: u32) {
+    pub(crate) fn release(&self, id: u32) {
         if let Some(hold) = &*self.0.lock().unwrap()
             && hold.id == id
         {
@@ -31,7 +31,7 @@ impl Dictation {
         }
     }
 
-    pub(super) fn remove(&self, id: u32) -> bool {
+    pub(crate) fn remove(&self, id: u32) -> bool {
         self.0
             .lock()
             .unwrap()
