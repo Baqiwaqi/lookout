@@ -33,7 +33,9 @@ Permission lasts one question. Lookout sends an image only if the model requests
 
 - `/image` shares the PNG you choose. Quote paths that contain spaces.
 - `/screen` allows one fresh desktop capture. Lookout uses a private temporary directory.
-- `/clear` clears local history. Use `/quit` or Ctrl+D to exit. Ctrl+C cancels the current request and exits.
+- `/clear` clears local history. Use `/quit` or Ctrl+D to exit.
+
+In interactive chat, press Ctrl+C while Lookout is answering to cancel that question and return to the prompt. Earlier exchanges stay in history. Any permission to share an image expires with the cancelled question. Ctrl+C exits at an idle prompt, in single-question mode and with piped input.
 
 Lookout rejects `/screen` and `/image` in piped input. The flags `--screen`, `--image` and `--output` apply to the opening question on the command line.
 

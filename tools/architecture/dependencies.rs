@@ -45,7 +45,7 @@ const PACKAGES: &[PackageRules] = &[
             "tokio",
         ],
         build_dependencies: &[],
-        dev_dependencies: &["image", "serde_json", "tempfile"],
+        dev_dependencies: &["image", "rustix", "serde_json", "tempfile"],
     },
     PackageRules {
         directory: "apps/desktop/src-tauri",
