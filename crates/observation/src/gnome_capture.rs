@@ -4,7 +4,7 @@ use lookout::Frame;
 use std::time::Duration;
 use tokio::{process::Command, time::timeout};
 
-pub(super) async fn capture() -> Result<(Frame, (u32, u32))> {
+pub(super) async fn capture() -> Result<(Frame, image::DynamicImage)> {
     let dir = tempfile::Builder::new()
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir()?;
@@ -22,5 +22,5 @@ pub(super) async fn capture() -> Result<(Frame, (u32, u32))> {
     .context("Capture timed out")?
     .context("Could not run gnome-screenshot")?;
     ensure!(status.success(), "Desktop capture failed");
-    png::load_with_size(&path)
+    png::load_original(&path)
 }

@@ -1,4 +1,5 @@
 use crate::{
+    click_ipc::{Clicks, Target},
     conversation::{Conversation, Outcome},
     desktop_overlay::{self, Layout},
     live_screen::LiveScreen,
@@ -30,6 +31,7 @@ pub enum AskOutcome {
         text: String,
         used_screen: bool,
         marker: Option<String>,
+        click_id: Option<String>,
     },
     Cancelled,
     Error {
@@ -59,6 +61,7 @@ fn outcome_without_marker(outcome: Outcome, codex: bool) -> AskOutcome {
             text,
             used_screen,
             marker: None,
+            click_id: None,
         },
         Outcome::Cancelled => AskOutcome::Cancelled,
         Outcome::CaptureFailed => AskOutcome::Error {
@@ -184,7 +187,8 @@ pub fn stop(state: tauri::State<'_, Conversation>, id: u32) {
 }
 
 #[tauri::command]
-pub fn dismiss_overlay() {
+pub fn dismiss_overlay(clicks: tauri::State<'_, Clicks>) {
+    clicks.clear();
     desktop_overlay::dismiss();
 }
 
@@ -209,6 +213,7 @@ fn start(
         return fail(AskErrorCode::Busy);
     };
     desktop_overlay::dismiss();
+    window.state::<Clicks>().begin(outcome.id());
     let access = sharing.authorize(&window.state::<LiveScreen>(), local, || {
         window.is_focused().unwrap_or(false)
             && window.gtk_window().is_ok_and(|parent| {
@@ -280,11 +285,17 @@ fn start(
                 used_screen,
                 highlight: Some(highlight),
             } => {
+                let mut target = None;
                 if let (Some(layout), Some(capture)) = (layout, source.as_ref())
                     && let Some(size) = capture.original_size()
                     && let Some(position) =
                         layout.locate(size, &highlight.point, highlight.frame_size())
                 {
+                    let live = match sharing {
+                        Sharing::Live(id) => Some((id, local)),
+                        _ => None,
+                    };
+                    target = Target::prepare(&layout, capture, &highlight, live);
                     let check = sharing.target_check(&window, local, capture, &highlight.point);
                     let parent = window.clone();
                     let _ = window.run_on_main_thread(move || {
@@ -304,7 +315,13 @@ fn start(
                 .await
                 .ok()
                 .flatten();
+                let click_id = target.zip(marker.as_deref()).and_then(|(target, preview)| {
+                    window
+                        .state::<Clicks>()
+                        .offer(outcome.id(), target, preview)
+                });
                 AskOutcome::Answer {
+                    click_id,
                     text,
                     used_screen,
                     marker,

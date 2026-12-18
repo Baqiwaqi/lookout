@@ -1,6 +1,11 @@
 use lookout_desktop::{
-    conversation::Conversation, conversation_ipc, dictation_ipc, live_screen::LiveScreen,
-    live_screen_ipc, speech::Dictation, speech_ipc,
+    click_ipc::{self, Clicks},
+    conversation::Conversation,
+    conversation_ipc, dictation_ipc,
+    live_screen::LiveScreen,
+    live_screen_ipc,
+    speech::Dictation,
+    speech_ipc,
 };
 use tauri::{Manager, WindowEvent};
 
@@ -18,9 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
         .manage(Conversation::default())
+        .manage(Clicks::default())
         .manage(<LiveScreen>::default())
         .on_page_load(|webview, _| {
             webview.state::<LiveScreen>().stop(None);
+            webview.state::<Clicks>().clear();
         })
         .manage(conversation_ipc::Agent::configured())
         .manage(conversation_ipc::LocalModel::configured())
@@ -30,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
             ) {
                 window.state::<LiveScreen>().stop(None);
+                window.state::<Clicks>().clear();
                 window.state::<Conversation>().cancel(None);
             }
             if matches!(
@@ -42,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            click_ipc::review_click,
             conversation_ipc::agent_name,
             conversation_ipc::ask,
             conversation_ipc::ask_with_screen,

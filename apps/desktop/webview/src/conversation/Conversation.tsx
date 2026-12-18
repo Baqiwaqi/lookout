@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Microphone, usePushToTalk } from "../voice/PushToTalk";
-import { ask, dismissOverlay } from "./conversation.ipc";
+import { ask } from "./conversation.ipc";
 import type { AskErrorCode } from "./conversation.generated";
 
 const errors: Record<AskErrorCode, string> = {
@@ -19,6 +19,7 @@ export type Answer = {
   readonly text: string;
   readonly usedScreen: boolean;
   readonly marker: string | null;
+  readonly clickId: string | null;
 };
 
 type Props = {
@@ -30,6 +31,7 @@ type Props = {
   readonly liveError: string;
   readonly expanded: boolean;
   readonly onDelta: (delta: string | null) => void;
+  readonly dismiss: () => void;
   readonly onAnswer: (answer: Answer) => void;
 };
 
@@ -81,6 +83,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
           text: result.text,
           usedScreen: result.used_screen,
           marker: result.marker,
+          clickId: result.click_id,
         });
       }
     });
@@ -191,7 +194,7 @@ export function Conversation(props: Props) {
   const { question, pending } = turn;
   const error = turn.error || props.liveError;
   const live = props.liveId !== null;
-  useEscape(pending ? turn.cancel : dismissOverlay);
+  useEscape(pending ? turn.cancel : props.dismiss);
   React.useLayoutEffect(() => {
     if (!pending) question.current?.focus();
   }, [pending, question]);

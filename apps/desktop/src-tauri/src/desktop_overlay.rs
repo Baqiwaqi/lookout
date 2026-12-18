@@ -9,7 +9,7 @@ thread_local! {
     static RING_SHAPE: OnceCell<Option<cairo::Region>> = const { OnceCell::new() };
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Layout {
     monitors: Vec<gdk::Rectangle>,
     scale: i32,
@@ -49,17 +49,40 @@ impl Layout {
         ])
     }
 
+    fn dimensions(&self) -> Option<((u32, u32), (u32, u32))> {
+        let width = self.monitors.iter().map(|m| m.x() + m.width()).max()?;
+        let height = self.monitors.iter().map(|m| m.y() + m.height()).max()?;
+        let scale = u32::try_from(self.scale).ok()?;
+        let logical = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+        let physical = (logical.0.checked_mul(scale)?, logical.1.checked_mul(scale)?);
+        Some((logical, physical))
+    }
+
+    pub fn input_point(
+        &self,
+        size: (u32, u32),
+        point: &Point,
+        frame_size: (u32, u32),
+    ) -> Option<crate::click_confirmation::DesktopPoint> {
+        if size != self.dimensions()?.1 {
+            return None;
+        }
+        let logical = self.locate(size, point, frame_size)?;
+        let x = map_pixel(point.x, frame_size.0, size.0)?;
+        let y = map_pixel(point.y, frame_size.1, size.1)?;
+        if self.scale <= 0 || (x / self.scale, y / self.scale) != logical {
+            return None;
+        }
+        Some(crate::click_confirmation::DesktopPoint { x, y })
+    }
+
     pub fn locate(
         &self,
         size: (u32, u32),
         point: &Point,
         frame_size: (u32, u32),
     ) -> Option<(i32, i32)> {
-        let width = self.monitors.iter().map(|m| m.x() + m.width()).max()?;
-        let height = self.monitors.iter().map(|m| m.y() + m.height()).max()?;
-        let scale = u32::try_from(self.scale).ok()?;
-        let logical = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
-        let physical = (logical.0.checked_mul(scale)?, logical.1.checked_mul(scale)?);
+        let (logical, physical) = self.dimensions()?;
         if size != physical && size != logical {
             return None;
         }
@@ -107,7 +130,7 @@ fn ring(ctx: &cairo::Context) -> Result<(), cairo::Error> {
     Ok(())
 }
 
-fn covers_target(parent: &gtk::ApplicationWindow, x: i32, y: i32) -> bool {
+pub(crate) fn covers_target(parent: &gtk::ApplicationWindow, x: i32, y: i32) -> bool {
     let (left, top) = parent.position();
     let (width, height) = parent.size();
     (left..left + width).contains(&x) && (top..top + height).contains(&y)
@@ -226,6 +249,15 @@ mod tests {
         };
         let size = (3840, 3960);
         let frame = (1047, 1080);
+        let point = Point { x: 523, y: 540 };
+        let physical = layout.input_point(size, &point, frame).unwrap();
+        assert_eq!((physical.x, physical.y), (1920, 1981));
+        assert!(layout.input_point((1920, 1980), &point, frame).is_none());
+        assert!(
+            layout
+                .input_point(size, &Point { x: 0, y: 1079 }, frame)
+                .is_none()
+        );
         assert_eq!(
             layout.locate(size, &Point { x: 523, y: 540 }, frame),
             Some((960, 990))

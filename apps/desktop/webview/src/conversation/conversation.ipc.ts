@@ -36,3 +36,7 @@ export function startLive(local: boolean, receive: (value: Readonly<LiveStatus>)
 export function stopLive(id: number) {
   return invoke<void>("stop_live", { id });
 }
+
+export function reviewClick(id: string) {
+  return invoke<boolean>("review_click", { id });
+}

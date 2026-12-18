@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Reply } from "./conversation/Reply";
 import { Conversation, type Answer } from "./conversation/Conversation";
 import { LiveScreen, useLiveScreen, type Live } from "./conversation/LiveScreen";
 import { agentName, dismissOverlay } from "./conversation/conversation.ipc";
@@ -68,10 +69,10 @@ function useWindowControls(expanded: boolean, compactHeight: number) {
   return { error, resize, close };
 }
 
-function useMode(clear: () => void) {
+function useMode(clear: () => void, invalidateClick: () => void) {
   const [local, setLocal] = React.useState(false);
   const [pending, setPending] = React.useState(false);
-  const live: Live = useLiveScreen(local);
+  const live: Live = useLiveScreen(local, invalidateClick);
   function select(next: boolean) {
     if (local === next || pending || live.busy) return;
     if (live.ready) live.stop();
@@ -187,44 +188,14 @@ function Welcome({ canDictate, mode }: { readonly canDictate: boolean; readonly 
   );
 }
 
-function Reply({
-  answer,
-  dismiss,
-  local,
-}: {
-  readonly local: boolean;
-  readonly answer: Answer;
-  readonly dismiss: () => void;
-}) {
-  return (
-    <output className="answer">
-      {answer.marker !== null && (
-        <button type="button" className="dismiss" onClick={dismiss}>
-          Hide preview
-        </button>
-      )}
-      <span>
-        {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
-        {answer.question}
-      </span>
-      {answer.marker !== null && (
-        <img
-          className="marker"
-          src={`data:image/png;base64,${answer.marker}`}
-          alt="The red ring marks the suggested location on the shared screenshot."
-          draggable={false}
-        />
-      )}
-      {answer.text}
-    </output>
-  );
-}
-
 function useReplies() {
   const [preview, setPreview] = React.useState("");
   const [answer, setAnswer] = React.useState<Answer | null>(null);
   function onDelta(delta: string | null) {
     setPreview((current) => (delta === null ? "" : current + delta));
+  }
+  function invalidateClick() {
+    setAnswer((current) => current && { ...current, clickId: null });
   }
   function dismiss() {
     dismissOverlay();
@@ -235,13 +206,23 @@ function useReplies() {
   function clear() {
     setAnswer(null);
   }
-  return { preview, answer, onDelta, onAnswer: setAnswer, dismiss, compactHeight, clear };
+  return {
+    preview,
+    answer,
+    onDelta,
+    onAnswer: setAnswer,
+    dismiss,
+    invalidateClick,
+    compactHeight,
+    clear,
+  };
 }
 
 export function Lookout() {
-  const { preview, answer, onDelta, onAnswer, dismiss, compactHeight, clear } = useReplies();
+  const { preview, answer, onDelta, onAnswer, dismiss, invalidateClick, compactHeight, clear } =
+    useReplies();
   const library = useSpeechModels();
-  const mode = useMode(clear);
+  const mode = useMode(clear, invalidateClick);
 
   const { live } = mode;
   const [settings, showSettings] = React.useState(false);
@@ -271,11 +252,15 @@ export function Lookout() {
           key={mode.local ? "local" : "agent"}
           local={mode.local}
           pending={mode.pending}
-          setPending={mode.setPending}
+          setPending={(value) => {
+            if (value) invalidateClick();
+            mode.setPending(value);
+          }}
           liveId={live.ready?.id ?? null}
           direct={live.ready?.direct ?? false}
           liveError={live.error}
           expanded={expanded}
+          dismiss={dismiss}
           onAnswer={onAnswer}
           onDelta={onDelta}
         />

@@ -72,6 +72,7 @@ const PACKAGES: &[PackageRules] = &[
             "tempfile",
             "tokio",
             "whisper-rs",
+            "x11rb",
         ],
         build_dependencies: &["tauri-build"],
         dev_dependencies: &["anyhow", "ts-rs"],

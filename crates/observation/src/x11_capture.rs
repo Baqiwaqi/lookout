@@ -10,6 +10,7 @@ use x11rb::{
 };
 
 struct EncodedFrame {
+    bgrx: Vec<u8>,
     size: (u32, u32),
     frame: Frame,
     rgb: RgbImage,
@@ -42,7 +43,7 @@ struct Session {
 #[derive(Default)]
 struct CaptureState {
     session: Option<Session>,
-    last: Option<((u32, u32), Vec<u8>, X11Frame)>,
+    last: Option<X11Frame>,
 }
 
 #[derive(Default, Clone)]
@@ -68,14 +69,14 @@ impl CaptureState {
     }
 
     fn encode_or_reuse(&mut self, size: (u32, u32), data: Vec<u8>) -> Result<X11Frame> {
-        if let Some((last_size, last_data, frame)) = &self.last
-            && *last_size == size
-            && *last_data == data
+        if let Some(frame) = &self.last
+            && frame.0.size == size
+            && frame.0.bgrx == data
         {
             return Ok(frame.clone());
         }
-        let frame = X11Frame::from_bgrx(size, &data)?;
-        self.last = Some((size, data, frame.clone()));
+        let frame = X11Frame::from_bgrx(size, data)?;
+        self.last = Some(frame.clone());
         Ok(frame)
     }
 
@@ -91,7 +92,10 @@ impl CaptureState {
     }
 }
 
-fn read_screen(connection: &RustConnection, index: usize) -> Result<((u32, u32), Vec<u8>)> {
+pub(super) fn checked_screen(
+    connection: &RustConnection,
+    index: usize,
+) -> Result<&x11rb::protocol::xproto::Screen> {
     let setup = connection.setup();
     let screen = &setup.roots[index];
     let visual = screen
@@ -110,6 +114,11 @@ fn read_screen(connection: &RustConnection, index: usize) -> Result<((u32, u32),
             && (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xff0000, 0xff00, 0xff),
         "Unsupported X11 pixel format"
     );
+    Ok(screen)
+}
+
+fn read_screen(connection: &RustConnection, index: usize) -> Result<((u32, u32), Vec<u8>)> {
+    let screen = checked_screen(connection, index)?;
     let width = screen.width_in_pixels;
     let height = screen.height_in_pixels;
     let count = usize::from(width) * usize::from(height);
@@ -137,12 +146,12 @@ impl X11Frame {
         tokio::task::spawn_blocking(|| {
             let (connection, index) = x11rb::connect(None)?;
             let (size, data) = read_screen(&connection, index)?;
-            Self::from_bgrx(size, &data)
+            Self::from_bgrx(size, data)
         })
         .await?
     }
 
-    fn from_bgrx(size: (u32, u32), bgrx: &[u8]) -> Result<Self> {
+    fn from_bgrx(size: (u32, u32), bgrx: Vec<u8>) -> Result<Self> {
         let count = usize::try_from(size.0)? * usize::try_from(size.1)?;
         ensure!(bgrx.len() == count * 4, "Incomplete X11 image");
         let mut rgb = Vec::with_capacity(count * 3);
@@ -151,7 +160,18 @@ impl X11Frame {
         }
         let image = RgbImage::from_raw(size.0, size.1, rgb).context("Invalid X11 image")?;
         let (frame, rgb) = png::encode_rgb(image)?;
-        Ok(Self(Arc::new(EncodedFrame { size, frame, rgb })))
+        Ok(Self(Arc::new(EncodedFrame {
+            bgrx,
+            size,
+            frame,
+            rgb,
+        })))
+    }
+
+    pub(super) fn pixel(&self, x: u32, y: u32) -> image::Rgb<u8> {
+        let offset = usize::try_from(y * self.0.size.0 + x).unwrap() * 4;
+        let pixel = &self.0.bgrx[offset..];
+        image::Rgb([pixel[2], pixel[1], pixel[0]])
     }
 
     pub(super) fn original_size(&self) -> (u32, u32) {
@@ -197,20 +217,20 @@ mod tests {
     #[test]
     fn checks_the_target_without_matching_the_overlay_or_unrelated_changes() {
         let mut data = vec![0; 80 * 80 * 4];
-        let frame = X11Frame::from_bgrx((80, 80), &data).unwrap();
+        let frame = X11Frame::from_bgrx((80, 80), data.clone()).unwrap();
         let target = frame.target_patch(&Point { x: 40, y: 40 }).unwrap();
         data[(40 * 80 + 64) * 4] = 255;
         data[0] = 255;
-        assert!(target.matches(&X11Frame::from_bgrx((80, 80), &data).unwrap()));
-        assert!(!target.matches(&X11Frame::from_bgrx((160, 40), &data).unwrap()));
+        assert!(target.matches(&X11Frame::from_bgrx((80, 80), data.clone()).unwrap()));
+        assert!(!target.matches(&X11Frame::from_bgrx((160, 40), data.clone()).unwrap()));
         data[(40 * 80 + 42) * 4] = 255;
-        assert!(!target.matches(&X11Frame::from_bgrx((80, 80), &data).unwrap()));
+        assert!(!target.matches(&X11Frame::from_bgrx((80, 80), data.clone()).unwrap()));
     }
 
     #[test]
     fn clips_the_target_at_the_edges_of_scaled_frames() {
         let data = vec![0; 3840 * 24 * 4];
-        let frame = X11Frame::from_bgrx((3840, 24), &data).unwrap();
+        let frame = X11Frame::from_bgrx((3840, 24), data.clone()).unwrap();
         let target = frame.target_patch(&Point { x: 1919, y: 0 }).unwrap();
         assert_eq!(target.pixels.dimensions(), (6, 6));
         assert!(target.matches(&frame));
@@ -219,7 +239,7 @@ mod tests {
 
     #[test]
     fn converts_x11_blue_green_red_padding_to_opaque_rgba() {
-        let sample = X11Frame::from_bgrx((2, 1), &[10, 20, 30, 0, 40, 50, 60, 1]).unwrap();
+        let sample = X11Frame::from_bgrx((2, 1), vec![10, 20, 30, 0, 40, 50, 60, 1]).unwrap();
         let frame = sample.frame();
         let image = image::load_from_memory(&frame.png).unwrap().into_rgba8();
         assert_eq!(image.as_raw(), &[30, 20, 10, 255, 60, 50, 40, 255]);
@@ -238,7 +258,7 @@ mod tests {
             .unwrap();
         assert!(!Arc::ptr_eq(&first.0, &changed.0));
 
-        let large = X11Frame::from_bgrx((64, 64), &vec![0; 64 * 64 * 4]).unwrap();
+        let large = X11Frame::from_bgrx((64, 64), vec![0; 64 * 64 * 4]).unwrap();
         let preview = large.marked_preview(&Point { x: 32, y: 32 }).unwrap();
         let crop = image::load_from_memory(&STANDARD.decode(preview).unwrap())
             .unwrap()

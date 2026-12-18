@@ -4,6 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct ProposalId(u64);
 
 impl ProposalId {
+    pub(crate) fn token(self) -> String {
+        self.0.to_string()
+    }
+
     fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(

@@ -1,4 +1,5 @@
 use crate::{
+    click_ipc::Clicks,
     conversation_ipc::Agent,
     desktop_overlay,
     live_screen::{DURATION, Delivery, LiveScreen},
@@ -50,6 +51,7 @@ pub fn start_live(
     if !parent.is_mapped() {
         return Ok(false);
     }
+    window.state::<Clicks>().clear();
     desktop_overlay::dismiss();
     let id = status.id();
     let start = Instant::now();
@@ -117,7 +119,8 @@ async fn sample(
 }
 
 #[tauri::command]
-pub fn stop_live(live: tauri::State<'_, LiveScreen>, id: u32) {
+pub fn stop_live(live: tauri::State<'_, LiveScreen>, clicks: tauri::State<'_, Clicks>, id: u32) {
+    clicks.clear();
     live.stop(Some(id));
     desktop_overlay::dismiss();
 }

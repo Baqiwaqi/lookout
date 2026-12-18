@@ -1,4 +1,5 @@
 pub mod click_confirmation;
+pub mod click_ipc;
 pub mod conversation;
 pub mod conversation_ipc;
 mod desktop_overlay;
@@ -8,6 +9,7 @@ pub mod live_screen_ipc;
 mod screen_consent;
 pub mod speech;
 pub mod speech_ipc;
+mod x11_click;
 
 #[cfg(test)]
 mod tests {

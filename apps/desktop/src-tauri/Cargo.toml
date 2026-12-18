@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 whisper-rs = "0.16"
+x11rb = { version = "0.13.2", features = ["xtest"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "sync", "time"] }
 tauri = { version = "2", features = ["custom-protocol"] }
