@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AskOutcome, AskRequest, LiveStatus } from "./conversation.generated";
+import type { AskOutcome, AskRequest, InputAction, LiveStatus } from "./conversation.generated";
 
 export function ask(
   request: Readonly<AskRequest>,
@@ -37,6 +37,6 @@ export function stopLive(id: number) {
   return invoke<void>("stop_live", { id });
 }
 
-export function reviewClick(id: string) {
-  return invoke<boolean>("review_click", { id });
+export function reviewInput(id: string, action: InputAction) {
+  return invoke<boolean>("review_input", { id, action });
 }

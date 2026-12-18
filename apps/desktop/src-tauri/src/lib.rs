@@ -1,3 +1,4 @@
+mod atspi_text;
 pub mod click_confirmation;
 pub mod click_ipc;
 pub mod conversation;
@@ -14,6 +15,7 @@ mod x11_click;
 #[cfg(test)]
 mod tests {
     use crate::{
+        click_ipc::InputAction,
         conversation_ipc::{AskErrorCode, AskOutcome, AskRequest},
         dictation_ipc::DictationOutcome,
         live_screen_ipc::LiveStatus,
@@ -33,6 +35,7 @@ mod tests {
                 AskOutcome::decl(&config),
                 AskErrorCode::decl(&config),
                 LiveStatus::decl(&config),
+                InputAction::decl(&config),
             ],
         );
         check_bindings(

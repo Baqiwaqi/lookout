@@ -29,6 +29,7 @@ struct Session<T> {
     id: u32,
     expires: Instant,
     latest: Option<(Instant, T)>,
+    share_after: Option<Instant>,
     lifetime: watch::Sender<()>,
 }
 
@@ -68,6 +69,7 @@ impl<T: Clone> LiveScreen<T> {
             id,
             expires: now + DURATION,
             latest: None,
+            share_after: Some(now),
             lifetime,
         });
         Some(receiver)
@@ -90,9 +92,23 @@ impl<T: Clone> LiveScreen<T> {
             .current_frame(id, now, local)
     }
 
+    pub(crate) fn during_input<R>(&self, dialog: impl FnOnce() -> R) -> R {
+        if let Some(session) = self.0.lock().unwrap().as_mut() {
+            session.share_after = None;
+        }
+        let result = dialog();
+        if let Some(session) = self.0.lock().unwrap().as_mut() {
+            session.share_after = Some(Instant::now());
+        }
+        result
+    }
+
     pub(crate) fn snapshot(&self, id: u32, now: Instant, local: bool) -> Option<Snapshot<T>> {
         let mut active = self.0.lock().unwrap();
         let session = active.as_mut()?;
+        if session.latest.as_ref()?.0 < session.share_after? {
+            return None;
+        }
         Some(Snapshot {
             frame: session.current_frame(id, now, local)?,
             revoked: session.lifetime.subscribe(),
@@ -164,6 +180,26 @@ mod tests {
             assert_eq!(live.snapshot(1, now, local).unwrap().frame, 42);
             live.stop(None);
         }
+    }
+
+    #[test]
+    fn cancelled_input_and_late_captures_never_reach_the_next_question() {
+        let live = LiveScreen::default();
+        let now = Instant::now();
+        live.begin(1, now, false, None).unwrap();
+        live.update(1, now, "desktop");
+        let taken = live.during_input(|| {
+            assert!(live.snapshot(1, now, false).is_none());
+            let taken = Instant::now();
+            live.update(1, taken, "private draft");
+            assert!(live.snapshot(1, taken, false).is_none());
+            taken
+        });
+        live.update(1, taken, "late draft");
+        assert!(live.snapshot(1, Instant::now(), false).is_none());
+        let next = Instant::now();
+        live.update(1, next, "desktop");
+        assert_eq!(live.snapshot(1, next, false).unwrap().frame, "desktop");
     }
 
     #[test]

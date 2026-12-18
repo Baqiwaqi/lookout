@@ -374,15 +374,15 @@ h1 {
   }
 }
 
-.review-click,
-.click-result {
+.review-input,
+.input-result {
   float: right;
   font-size: 13px;
   margin-left: 8px;
   color: var(--mint);
 }
 
-.review-click {
+.review-input {
   height: 24px;
   width: auto;
   font-weight: 600;
@@ -391,6 +391,6 @@ h1 {
   border-radius: 7px;
 }
 
-.click-result {
+.input-result {
   line-height: 24px;
 }

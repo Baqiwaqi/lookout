@@ -1,6 +1,6 @@
 # Lookout
 
-Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. On X11, choose **Click…** beside a preview, check the red ring and confirm with **Click once**. The offer expires after 30 seconds.
+Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. On X11, check the red ring and confirm **Click…** or **Type…** within 30 seconds. Typing inserts one line in an accessible text field without pressing Enter.
 
 ## Ask a question
 
@@ -76,7 +76,7 @@ Each turn allows at most two model calls and one observation. Both calls receive
 
 The callback receives `Started`, `AskingModel` before each request and `Capturing` before capture. The last event is `Completed`, `Failed` or `Cancelled`. Drop the pending future to cancel. Events carry no conversation content.
 
-Draw `Reply::Highlight` on its own frame. Screen input uses a separate coordinate system. Clicks and any future typing support require user approval, a fresh target check and cancellation tests.
+Draw `Reply::Highlight` on its own frame. Screen input uses a separate coordinate system. Clicks and typing require user approval, a fresh target check and cancellation tests.
 
 ## Evaluate a model
 
