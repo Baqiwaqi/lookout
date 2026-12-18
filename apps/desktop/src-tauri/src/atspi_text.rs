@@ -5,6 +5,7 @@ use gtk::{
         variant::{FromVariant, ObjectPath, ToVariant},
     },
 };
+use lookout::plain_line;
 use std::time::{Duration, Instant};
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
@@ -40,11 +41,6 @@ pub(crate) struct Destination {
     bus: DBusConnection,
     owner: Owner,
     field: Field,
-}
-
-pub(crate) fn plain_line(text: &str) -> bool {
-    !text.is_empty()
-        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 fn call<T: FromVariant>(

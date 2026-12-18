@@ -1,6 +1,8 @@
 # Lookout
 
-Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. On X11, check the red ring and confirm **Click…** or **Type…** within 30 seconds. Typing inserts one line in an accessible text field without pressing Enter.
+Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. On X11, choose **Click…** or **Type…** beside a preview.
+
+With **Codex** and screen sharing, ask "Click Search" or "Type Amsterdam in the search field." Check the red ring and confirm within 30 seconds. Typing inserts one line in an accessible field without pressing Enter.
 
 ## Ask a question
 

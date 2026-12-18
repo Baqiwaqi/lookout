@@ -3,7 +3,7 @@ import type { Answer } from "./Conversation";
 import type { InputAction } from "./conversation.generated";
 import { reviewInput } from "./conversation.ipc";
 
-function InputActions({ id }: { readonly id: string }) {
+function useReview(id: string, proposal: InputAction | null) {
   const [message, setMessage] = React.useState("");
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -24,29 +24,44 @@ function InputActions({ id }: { readonly id: string }) {
         setMessage(typeof error === "string" ? error : "Action unavailable. Ask again.");
       });
   }
+  const openProposal = React.useEffectEvent(review);
+  const opened = React.useRef(false);
+  React.useEffect(() => {
+    if (proposal && !opened.current && document.hasFocus()) {
+      opened.current = true;
+      openProposal(proposal);
+    }
+  }, [proposal]);
+  return { message, review };
+}
+
+function InputActions({
+  id,
+  proposal,
+}: {
+  readonly id: string;
+  readonly proposal: InputAction | null;
+}) {
+  const { message, review } = useReview(id, proposal);
   if (message) return <output className="input-result">{message}</output>;
+  const choices: readonly InputAction[] = proposal ? [proposal] : ["click", "type"];
   return (
     <>
-      <button
-        type="button"
-        className="review-input"
-        title="Review a single left click"
-        onClick={() => {
-          review("click");
-        }}
-      >
-        Click…
-      </button>
-      <button
-        type="button"
-        className="review-input"
-        title="Enter text for the marked field"
-        onClick={() => {
-          review("type");
-        }}
-      >
-        Type…
-      </button>
+      {choices.map((action) => (
+        <button
+          key={action}
+          type="button"
+          className="review-input"
+          title={
+            action === "click" ? "Review a single left click" : "Review text for the marked field"
+          }
+          onClick={() => {
+            review(action);
+          }}
+        >
+          {action === "click" ? "Click…" : "Type…"}
+        </button>
+      ))}
     </>
   );
 }
@@ -68,7 +83,7 @@ export function Reply({
         </button>
       )}
       {answer.marker !== null && answer.clickId !== null && (
-        <InputActions key={answer.clickId} id={answer.clickId} />
+        <InputActions key={answer.clickId} id={answer.clickId} proposal={answer.proposal} />
       )}
       <span>
         {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
@@ -82,7 +97,9 @@ export function Reply({
           draggable={false}
         />
       )}
-      {answer.text}
+      {answer.proposal !== null && answer.clickId === null
+        ? "Input unavailable. Ask again with a visible target on X11."
+        : answer.text}
     </output>
   );
 }

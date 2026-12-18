@@ -1,13 +1,13 @@
 import * as React from "react";
 import { Microphone, usePushToTalk } from "../voice/PushToTalk";
 import { ask } from "./conversation.ipc";
-import type { AskErrorCode } from "./conversation.generated";
+import type { AskErrorCode, InputAction } from "./conversation.generated";
 
 const errors: Record<AskErrorCode, string> = {
   empty_question: "Enter a question.",
   busy: "Wait for the current answer.",
   model_not_configured: "Set LOOKOUT_AGENT=codex or LOOKOUT_MODEL.",
-  codex_failed: "Check Codex and run codex login if needed.",
+  codex_failed: "Codex could not return a valid reply. Try again or check your login.",
   local_failed: "Local vision failed. Try the exact label or check the local model.",
   live_unavailable: "Live screen is unavailable. Try sharing again.",
   capture_failed: "Capture failed. Check gnome-screenshot.",
@@ -20,6 +20,7 @@ export type Answer = {
   readonly usedScreen: boolean;
   readonly marker: string | null;
   readonly clickId: string | null;
+  readonly proposal: InputAction | null;
 };
 
 type Props = {
@@ -84,6 +85,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
           usedScreen: result.used_screen,
           marker: result.marker,
           clickId: result.click_id,
+          proposal: result.proposal,
         });
       }
     });

@@ -121,6 +121,7 @@ mod tests {
                 height: 560,
             },
             point: Point { x: 811, y: 101 },
+            input: None,
             text: "Search".into(),
         };
         let mut report = Report::default();

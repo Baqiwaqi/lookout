@@ -20,10 +20,22 @@ pub struct Point {
     pub y: u32,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Input {
+    Click,
+    Type(String),
+}
+
+pub fn plain_line(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
 pub enum Decision {
     Answer(String),
     Observe,
     Point(Point, String),
+    Propose(Point, String, Input),
 }
 
 pub enum Reply {
@@ -31,6 +43,7 @@ pub enum Reply {
     Highlight {
         frame: Frame,
         point: Point,
+        input: Option<Input>,
         text: String,
     },
 }
