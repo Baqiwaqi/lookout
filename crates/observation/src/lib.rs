@@ -1,7 +1,9 @@
+mod click_patch;
 mod gnome_capture;
 mod png;
 mod x11_capture;
 
+pub use click_patch::ClickPatch;
 pub use png::{mark, marked_preview};
 pub use x11_capture::{TargetPatch, X11Capture, X11Frame};
 
@@ -11,20 +13,24 @@ use std::{path::PathBuf, sync::OnceLock};
 
 #[derive(Default)]
 pub struct DesktopCapture {
-    original_size: OnceLock<(u32, u32)>,
+    original: OnceLock<image::DynamicImage>,
     live: Option<X11Frame>,
 }
 
 impl DesktopCapture {
     pub fn live(frame: X11Frame) -> Self {
         Self {
-            original_size: OnceLock::from(frame.original_size()),
+            original: OnceLock::new(),
             live: Some(frame),
         }
     }
 
     pub fn original_size(&self) -> Option<(u32, u32)> {
-        self.original_size.get().copied()
+        self.live.as_ref().map(X11Frame::original_size).or_else(|| {
+            self.original
+                .get()
+                .map(|image| (image.width(), image.height()))
+        })
     }
 
     pub fn target_patch(&self, point: &Point) -> Option<TargetPatch> {
@@ -44,9 +50,9 @@ impl Capture for DesktopCapture {
         if let Some(frame) = &self.live {
             return Ok(frame.frame());
         }
-        let (frame, size) = gnome_capture::capture().await?;
-        self.original_size
-            .set(size)
+        let (frame, original) = gnome_capture::capture().await?;
+        self.original
+            .set(original)
             .map_err(|_| anyhow::anyhow!("Capture already used"))?;
         Ok(frame)
     }

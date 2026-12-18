@@ -8,10 +8,10 @@ use lookout::{Frame, Point};
 use std::{io::Cursor, path::Path};
 
 pub(super) fn load(path: &Path) -> Result<Frame> {
-    Ok(load_with_size(path)?.0)
+    Ok(load_original(path)?.0)
 }
 
-pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
+pub(super) fn load_original(path: &Path) -> Result<(Frame, DynamicImage)> {
     let mut reader = ImageReader::with_format(
         std::io::BufReader::new(std::fs::File::open(path)?),
         ImageFormat::Png,
@@ -22,13 +22,14 @@ pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode()?;
-    let size = (image.width(), image.height());
-    Ok((encode(image)?, size))
+    Ok((encode(&image)?, image))
 }
 
-pub(super) fn encode(image: DynamicImage) -> Result<Frame> {
+fn encode(image: &DynamicImage) -> Result<Frame> {
+    let scaled;
     let image = if image.width() > 1920 || image.height() > 1080 {
-        image.thumbnail(1920, 1080)
+        scaled = image.thumbnail(1920, 1080);
+        &scaled
     } else {
         image
     };
@@ -168,8 +169,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tall.png");
         image::RgbImage::new(240, 2160).save(&path).unwrap();
-        let (frame, size) = load_with_size(&path).unwrap();
-        assert_eq!(size, (240, 2160));
+        let (frame, original) = load_original(&path).unwrap();
+        assert_eq!((original.width(), original.height()), (240, 2160));
         assert_eq!((frame.width, frame.height), (120, 1080));
     }
 

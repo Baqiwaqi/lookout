@@ -1917,6 +1917,7 @@ dependencies = [
  "tokio",
  "ts-rs",
  "whisper-rs",
+ "x11rb",
 ]
 
 [[package]]
