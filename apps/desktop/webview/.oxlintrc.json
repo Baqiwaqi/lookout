@@ -21,12 +21,7 @@
       "rules": { "typescript/prefer-readonly-parameter-types": "off" }
     },
     {
-      "files": [
-        "tools/webview-imports.ts",
-        "tools/oxlint.ts",
-        "tools/oxlint.test.ts",
-        "tools/routing.test.ts"
-      ],
+      "files": ["tools/webview-imports.ts", "tools/oxlint.ts", "tools/oxlint.test.ts"],
       "rules": { "lookout/webview-imports": "off" }
     }
   ]

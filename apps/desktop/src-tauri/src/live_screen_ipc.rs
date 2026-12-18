@@ -7,25 +7,16 @@ use crate::{
 use gtk::{gdk, prelude::*};
 use lookout_inference::CodexTurn;
 use lookout_observation::X11Capture;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::time::{Duration, Instant};
 use tauri::{Manager, Window, ipc::Channel};
 use tokio::sync::mpsc;
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum AssistantMode {
-    Auto,
-    Local,
-    Agent,
-}
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiveStatus {
-    Ready { seconds: u32, delivery: Delivery },
+    Ready { seconds: u32, direct: bool },
     Ended,
     Failed,
 }
@@ -33,7 +24,7 @@ pub enum LiveStatus {
 #[tauri::command]
 pub fn start_live(
     window: Window,
-    mode: AssistantMode,
+    local: bool,
     status: Channel<LiveStatus>,
 ) -> Result<bool, &'static str> {
     let agent = window.state::<Agent>();
@@ -47,13 +38,11 @@ pub fn start_live(
     if !window.is_focused().unwrap_or(false) {
         return Ok(false);
     }
-    let delivery = match mode {
-        AssistantMode::Auto => screen_consent::auto(&parent, agent.server()),
-        AssistantMode::Local => screen_consent::local(&parent, true).then_some(Delivery::Local),
-        AssistantMode::Agent => {
-            let server = agent.server().ok_or("Choose a model first.")?;
-            screen_consent::confirm_live(&parent, server, matches!(agent.inner(), Agent::Codex))
-        }
+    let delivery = if local {
+        screen_consent::local(&parent, true).then_some(Delivery::OnRequest)
+    } else {
+        let server = agent.server().ok_or("Choose a model first.")?;
+        screen_consent::confirm_live(&parent, server, matches!(agent.inner(), Agent::Codex))
     };
     let Some(delivery) = delivery else {
         return Ok(false);
@@ -68,7 +57,7 @@ pub fn start_live(
     let direct = delivery == Delivery::WithQuestion;
     let mut stopped = window
         .state::<LiveScreen>()
-        .begin(id, start, delivery, direct.then_some(queue))
+        .begin(id, start, local, direct.then_some(queue))
         .ok_or("Live screen is already on.")?;
     tauri::async_runtime::spawn(async move {
         let live = window.state::<LiveScreen>();
@@ -76,7 +65,7 @@ pub fn start_live(
             biased;
             _ = stopped.changed() => LiveStatus::Ended,
             _ = tokio::time::sleep_until((start + DURATION).into()) => LiveStatus::Ended,
-            result = sample(&live, &status, start, delivery) => result,
+            result = sample(&live, &status, start, direct) => result,
             _ = prepare(sender), if direct => LiveStatus::Ended,
         };
         live.stop(Some(id));
@@ -104,7 +93,7 @@ async fn sample(
     live: &LiveScreen,
     status: &Channel<LiveStatus>,
     start: Instant,
-    delivery: Delivery,
+    direct: bool,
 ) -> LiveStatus {
     let capture = X11Capture::default();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -121,10 +110,7 @@ async fn sample(
         }
         let seconds = u32::try_from(DURATION.as_secs().saturating_sub(start.elapsed().as_secs()))
             .unwrap_or(0);
-        if status
-            .send(LiveStatus::Ready { seconds, delivery })
-            .is_err()
-        {
+        if status.send(LiveStatus::Ready { seconds, direct }).is_err() {
             return LiveStatus::Ended;
         }
     }

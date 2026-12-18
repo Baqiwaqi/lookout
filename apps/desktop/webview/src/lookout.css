@@ -362,9 +362,9 @@ h1 {
   border-left: var(--border);
 }
 
-@media (max-width: 555px) {
+@media (max-width: 520px) {
   .modes button {
-    padding: 0 6px;
+    padding: 0 7px;
   }
   .modes {
     margin-right: 0;

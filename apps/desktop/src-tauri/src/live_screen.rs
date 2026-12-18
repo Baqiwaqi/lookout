@@ -11,24 +11,10 @@ const MAX_AGE: Duration = Duration::from_secs(3);
 
 pub struct LiveScreen<T = X11Frame>(Mutex<Option<Session<T>>>);
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Delivery {
-    Local,
-    Both,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
     OnRequest,
     WithQuestion,
-}
-
-impl Delivery {
-    fn allows(self, local: bool) -> bool {
-        match self {
-            Self::Local => local,
-            Self::Both => true,
-            Self::OnRequest | Self::WithQuestion => !local,
-        }
-    }
 }
 
 pub(crate) struct Snapshot<T> {
@@ -38,7 +24,7 @@ pub(crate) struct Snapshot<T> {
 }
 
 struct Session<T> {
-    delivery: Delivery,
+    local: bool,
     direct: Option<mpsc::Receiver<CodexTurn>>,
     id: u32,
     expires: Instant,
@@ -57,7 +43,7 @@ impl<T: Clone> LiveScreen<T> {
         &self,
         id: u32,
         now: Instant,
-        delivery: Delivery,
+        local: bool,
         direct: Option<mpsc::Receiver<CodexTurn>>,
     ) -> Option<watch::Receiver<()>> {
         let mut active = self.0.lock().unwrap();
@@ -66,7 +52,7 @@ impl<T: Clone> LiveScreen<T> {
         }
         let (lifetime, receiver) = watch::channel(());
         *active = Some(Session {
-            delivery,
+            local,
             direct,
             id,
             expires: now + DURATION,
@@ -89,7 +75,7 @@ impl<T: Clone> LiveScreen<T> {
         let mut active = self.0.lock().unwrap();
         let session = active
             .as_mut()
-            .filter(|s| s.id == id && s.delivery.allows(local) && now < s.expires)?;
+            .filter(|s| s.id == id && s.local == local && now < s.expires)?;
         let (taken, frame) = session.latest.as_ref()?;
         (now.duration_since(*taken) < MAX_AGE).then(|| Snapshot {
             frame: frame.clone(),
@@ -120,10 +106,8 @@ mod tests {
         assert!(live.snapshot(1, now, false).is_none());
         let (sender, queue) = mpsc::channel(1);
         sender.try_send(CodexTurn::direct()).unwrap();
-        let worker = live
-            .begin(1, now, Delivery::WithQuestion, Some(queue))
-            .unwrap();
-        assert!(live.begin(2, now, Delivery::OnRequest, None).is_none());
+        let worker = live.begin(1, now, false, Some(queue)).unwrap();
+        assert!(live.begin(2, now, false, None).is_none());
         assert!(live.snapshot(1, now, false).is_none());
         assert!(live.update(1, now, "first"));
         let first = live.snapshot(1, now, false).unwrap();
@@ -138,7 +122,7 @@ mod tests {
         assert!(sender.is_closed());
         assert!(first.revoked.has_changed().is_err());
         assert!(live.snapshot(1, now, false).is_none());
-        live.begin(2, now, Delivery::OnRequest, None).unwrap();
+        live.begin(2, now, false, None).unwrap();
         assert!(!live.update(1, now, "late"));
         live.stop(Some(1));
         assert!(live.snapshot(2, now, false).is_none());
@@ -152,16 +136,11 @@ mod tests {
     fn screen_permission_is_bound_to_the_selected_mode() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        for (delivery, local, agent) in [
-            (Delivery::Local, true, false),
-            (Delivery::Both, true, true),
-            (Delivery::OnRequest, false, true),
-            (Delivery::WithQuestion, false, true),
-        ] {
-            live.begin(1, now, delivery, None).unwrap();
+        for local in [true, false] {
+            live.begin(1, now, local, None).unwrap();
             live.update(1, now, 42);
-            assert_eq!(live.snapshot(1, now, true).is_some(), local);
-            assert_eq!(live.snapshot(1, now, false).is_some(), agent);
+            assert!(live.snapshot(1, now, !local).is_none());
+            assert_eq!(live.snapshot(1, now, local).unwrap().frame, 42);
             live.stop(None);
         }
     }
@@ -170,7 +149,7 @@ mod tests {
     fn stale_frames_and_expired_permissions_are_never_used() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        live.begin(1, now, Delivery::OnRequest, None).unwrap();
+        live.begin(1, now, false, None).unwrap();
         live.update(1, now, 1);
         assert!(live.snapshot(1, now + MAX_AGE, false).is_none());
         live.update(1, now + DURATION - Duration::from_millis(1), 2);

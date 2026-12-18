@@ -90,13 +90,6 @@ async fn read_words(frame: &Frame) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?)
 }
 
-fn strip_prefix<'a>(text: &'a str, prefixes: &[&str]) -> &'a str {
-    prefixes
-        .iter()
-        .find_map(|prefix| text.strip_prefix(prefix))
-        .unwrap_or(text)
-}
-
 fn target(question: &str) -> String {
     let clean = question.trim().trim_end_matches(['?', '.', '!']);
     if let Some((_, rest)) = clean.split_once('"')
@@ -110,30 +103,19 @@ fn target(question: &str) -> String {
         .next()
         .unwrap_or(&lower)
         .trim_start();
-    let request = strip_prefix(clause, &["can you ", "could you ", "would you "]);
-    let request = request.strip_prefix("please ").unwrap_or(request);
-    let name = strip_prefix(
-        request,
-        &[
-            "point to ",
-            "point at ",
-            "point out ",
-            "where is ",
-            "where are ",
-            "where's ",
-            "where’s ",
-            "where can i find ",
-            "find ",
-            "show me ",
-            "locate ",
-        ],
-    );
-    if name == request {
-        let label = lower.strip_suffix(" button").unwrap_or(&lower);
-        return clean[..label.len()].to_owned();
-    }
-    let name = name.strip_prefix("the ").unwrap_or(name);
-    let start = lower.len() - name.len();
+    let prefix = ["point to ", "where is ", "find ", "show me ", "locate "]
+        .into_iter()
+        .find(|prefix| clause.starts_with(prefix));
+    let Some(prefix) = prefix else {
+        return clean.to_owned();
+    };
+    let start = lower.len() - clause.len() + prefix.len();
+    let start = if lower[start..].starts_with("the ") {
+        start + 4
+    } else {
+        start
+    };
+    let name = &lower[start..];
     let end = [" button", " in ", " near ", " on ", " next to "]
         .iter()
         .filter_map(|suffix| name.find(suffix))
@@ -209,13 +191,6 @@ mod tests {
         assert_eq!(target("Where is the Save As button?"), "Save As");
         assert_eq!(target("Show me \"Sign in\"."), "Sign in");
         assert_eq!(target("Sign in"), "Sign in");
-        assert_eq!(target("Search button"), "Search");
-        assert_eq!(
-            target("Can you please point at the Search button?"),
-            "Search"
-        );
-        assert_eq!(target("Where can I find Extensions?"), "Extensions");
-        assert_eq!(target("Where’s the Save As button?"), "Save As");
         assert_eq!(find_labels(WORDS, "save AS"), vec![Point { x: 130, y: 28 }]);
         assert!(find_labels(WORDS, "Sav").is_empty());
         assert!(find_labels(&WORDS.replace("98.2", "42"), "Save").is_empty());
