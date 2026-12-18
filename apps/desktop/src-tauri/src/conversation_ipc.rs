@@ -1,5 +1,5 @@
 use crate::{
-    click_ipc::{Clicks, Target},
+    click_ipc::{Clicks, InputAction, Target},
     conversation::{Conversation, Outcome},
     desktop_overlay::{self, Layout},
     live_screen::LiveScreen,
@@ -32,6 +32,7 @@ pub enum AskOutcome {
         used_screen: bool,
         marker: Option<String>,
         click_id: Option<String>,
+        proposal: Option<InputAction>,
     },
     Cancelled,
     Error {
@@ -62,6 +63,7 @@ fn outcome_without_marker(outcome: Outcome, codex: bool) -> AskOutcome {
             used_screen,
             marker: None,
             click_id: None,
+            proposal: None,
         },
         Outcome::Cancelled => AskOutcome::Cancelled,
         Outcome::CaptureFailed => AskOutcome::Error {
@@ -304,6 +306,8 @@ fn start(
                         }
                     });
                 }
+                let input = highlight.input;
+                let proposal = input.as_ref().map(InputAction::from);
                 let marker = tokio::task::spawn_blocking(move || match source {
                     Some(source) => source
                         .marked_preview(highlight.frame, &highlight.point)
@@ -318,10 +322,11 @@ fn start(
                 let click_id = target.zip(marker.as_deref()).and_then(|(target, preview)| {
                     window
                         .state::<Clicks>()
-                        .offer(outcome.id(), target, preview)
+                        .offer(outcome.id(), target, preview, input)
                 });
                 AskOutcome::Answer {
                     click_id,
+                    proposal,
                     text,
                     used_screen,
                     marker,
@@ -428,6 +433,8 @@ mod tests {
         assert_eq!(request.question, "Where does it go?");
 
         for input in [
+            json!({"question": "Where?", "proposal": "click"}),
+            json!({"question": "Where?", "type_text": "unreviewed"}),
             json!({"question": "Where?", "history": []}),
             json!({"question": "Where?", "screen": true}),
             json!({"question": "Where?", "apiKey": "fixture"}),

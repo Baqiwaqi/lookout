@@ -299,3 +299,68 @@ async fn screen_turn_must_complete_before_showing_the_ring() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let answer = final_answer(json!({
+        "point":{"x":8,"y":2}, "text":"Search", "action":"type", "type_text":"Amsterdam"
+    }));
+    let turn = fixture(true, SCREEN, &answer, log.path()).await;
+    let codex = CodexTurn::new(|_| panic!("No proposal should stream"));
+    assert!(matches!(
+        codex.listen(turn, View::Available).await.unwrap(),
+        Decision::Observe
+    ));
+    let frame = Frame {
+        width: 9,
+        height: 3,
+        png: vec![1],
+    };
+    let reply = codex
+        .decide(&[], "Type Amsterdam", View::Observed(&frame))
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, Decision::Propose(Point { x: 8, y: 2 }, _, lookout::Input::Type(value)) if value == "Amsterdam")
+    );
+    let sent = requests(log.path());
+    assert_eq!(
+        sent[3]["params"]["dynamicTools"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(sent[3]["params"]["sandbox"], "read-only");
+    assert_eq!(
+        sent[5]["params"]["outputSchema"]["properties"]["action"]["enum"],
+        json!(["click", "type", null])
+    );
+    assert_eq!(sent.len(), 8);
+}
+
+#[test]
+fn accepts_only_supported_input_on_a_visible_point() {
+    let frame = Frame {
+        width: 9,
+        height: 3,
+        png: vec![1],
+    };
+    let view = View::Observed(&frame);
+    let click = json!({"point":{"x":8,"y":2},"text":"Search","action":"click","type_text":null});
+    assert!(matches!(
+        screen::parse(&click.to_string(), view).unwrap(),
+        Decision::Propose(Point { x: 8, y: 2 }, _, lookout::Input::Click)
+    ));
+    assert!(screen::parse(&click.to_string(), View::Available).is_err());
+    for (key, value) in [
+        ("point", Value::Null),
+        ("point", json!({"x":9,"y":2})),
+        ("action", json!("press_enter")),
+        ("action", json!("type")),
+        ("type_text", json!("not a click")),
+        ("approved", json!(true)),
+    ] {
+        let mut bad = click.clone();
+        bad[key] = value;
+        assert!(screen::parse(&bad.to_string(), view).is_err(), "{bad}");
+    }
+}

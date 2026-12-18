@@ -202,3 +202,54 @@ async fn cancelling_at_either_model_call_or_capture_preserves_the_session() -> R
     assert_eq!(session.history().len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn proposals_need_an_observed_target_and_current_literal_text() -> Result<()> {
+    let source = Screen(AtomicUsize::new(0));
+    let input = Script(|view| match view {
+        View::Observed(_) => Decision::Propose(
+            Point { x: 2, y: 3 },
+            "Zoekveld".into(),
+            Input::Type("Hé 👋".into()),
+        ),
+        _ => Decision::Observe,
+    });
+    let mut session = Session::default();
+    let reply = session
+        .ask(&input, Some(&source), "Typ Hé 👋 in het zoekveld", |_| {})
+        .await?;
+    assert!(
+        matches!(reply, Reply::Highlight { input: Some(Input::Type(value)), .. } if value == "Hé 👋")
+    );
+    assert_eq!(source.0.load(Ordering::Relaxed), 1);
+    assert_eq!(session.history()[0].answer, "Zoekveld");
+    assert!(
+        session
+            .ask(&input, Some(&source), "Typ iets anders", |_| {})
+            .await
+            .is_err()
+    );
+    assert_eq!(session.history().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_ungrounded_clicks_and_multiline_input() {
+    let source = Screen(AtomicUsize::new(0));
+    let early = Script(|_| Decision::Propose(Point { x: 2, y: 3 }, "Click".into(), Input::Click));
+    let outside = Script(|view| match view {
+        View::Observed(_) => Decision::Propose(Point { x: 2, y: 50 }, "Click".into(), Input::Click),
+        _ => Decision::Observe,
+    });
+    let multiline = Script(|view| match view {
+        View::Observed(_) => Decision::Propose(
+            Point { x: 2, y: 3 },
+            "Text".into(),
+            Input::Type("one\ntwo".into()),
+        ),
+        _ => Decision::Observe,
+    });
+    for model in [early, outside, multiline] {
+        assert!(ask(&model, Some(&source), "Type one\ntwo").await.is_err());
+    }
+}

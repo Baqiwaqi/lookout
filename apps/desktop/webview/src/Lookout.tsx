@@ -195,11 +195,11 @@ function useReplies() {
     setPreview((current) => (delta === null ? "" : current + delta));
   }
   function invalidateClick() {
-    setAnswer((current) => current && { ...current, clickId: null });
+    setAnswer((current) => current && { ...current, clickId: null, proposal: null });
   }
   function dismiss() {
     dismissOverlay();
-    setAnswer((current) => current && { ...current, marker: null });
+    setAnswer((current) => current && { ...current, marker: null, clickId: null, proposal: null });
   }
   const hasMarker = Boolean(answer?.marker);
   const compactHeight = hasMarker ? 348 : answer || preview ? 250 : 120;

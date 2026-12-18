@@ -71,7 +71,9 @@ fn display(text: &str) {
 fn display_reply(reply: Reply, output: Option<&Path>) -> Result<()> {
     match reply {
         Reply::Answer(text) => display(&text),
-        Reply::Highlight { frame, point, text } => {
+        Reply::Highlight {
+            frame, point, text, ..
+        } => {
             display(&text);
             println!(
                 "({}, {}) in {} × {}",

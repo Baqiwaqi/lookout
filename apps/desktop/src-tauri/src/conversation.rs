@@ -20,6 +20,7 @@ pub(crate) struct Turn {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Highlight {
+    pub input: Option<lookout::Input>,
     pub frame: Frame,
     pub point: Point,
 }
@@ -101,10 +102,10 @@ impl Turn {
             _ = self.cancelled.changed() => Outcome::Cancelled,
             result = turn => match result {
                 Ok(Reply::Answer(text)) => Outcome::Answer {text, used_screen, highlight: None},
-                Ok(Reply::Highlight { frame, point, text }) => Outcome::Answer {
+                Ok(Reply::Highlight { frame, point, text, input }) => Outcome::Answer {
                     text,
                     used_screen,
-                    highlight: Some(Highlight { frame, point }),
+                    highlight: Some(Highlight { frame, point, input }),
                 },
                 Err(_) if capturing => Outcome::CaptureFailed,
                 Err(_) => Outcome::RequestFailed,

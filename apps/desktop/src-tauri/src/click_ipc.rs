@@ -1,5 +1,5 @@
 use crate::{
-    atspi_text::{Destination, InsertError, Owner, plain_line},
+    atspi_text::{Destination, InsertError, Owner},
     click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
     conversation::Highlight,
     desktop_overlay::{self, Layout},
@@ -7,6 +7,7 @@ use crate::{
     x11_click::X11Click,
 };
 use gtk::{gdk, gdk_pixbuf::PixbufLoader, glib, prelude::*};
+use lookout::{Input, plain_line};
 use lookout_observation::DesktopCapture;
 use std::{
     sync::{Arc, Mutex},
@@ -19,12 +20,21 @@ const STALE: &str = "Target changed or expired. Ask again.";
 const FAILED: &str = "Could not verify the action. Check the target.";
 const NO_FIELD: &str = "No accessible text field here. Ask again.";
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum InputAction {
     Click,
     Type,
+}
+
+impl From<&Input> for InputAction {
+    fn from(input: &Input) -> Self {
+        match input {
+            Input::Click => Self::Click,
+            Input::Type(_) => Self::Type,
+        }
+    }
 }
 
 enum Approved {
@@ -44,6 +54,7 @@ struct Slot {
 struct Review {
     target: Target,
     preview: String,
+    proposal: Option<Input>,
     expires: Instant,
 }
 
@@ -59,7 +70,13 @@ impl Clicks {
         };
     }
 
-    pub(crate) fn offer(&self, turn: u32, target: Target, preview: &str) -> Option<String> {
+    pub(crate) fn offer(
+        &self,
+        turn: u32,
+        target: Target,
+        preview: &str,
+        proposal: Option<Input>,
+    ) -> Option<String> {
         let id = target.id;
         let mut slot = self.0.lock().unwrap();
         if slot.turn != Some(turn) {
@@ -68,6 +85,7 @@ impl Clicks {
         slot.review = Some(Review {
             target,
             preview: preview.to_owned(),
+            proposal,
             expires: Instant::now() + LIFETIME,
         });
         let state = self.0.clone();
@@ -193,7 +211,7 @@ impl Review {
         let image = gtk::Image::from_pixbuf(Some(&pixels));
         dialog.content_area().pack_start(&image, false, false, 10);
         image.show();
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
         let input = destination.map(|field| {
             let entry = gtk::Entry::new();
@@ -203,7 +221,12 @@ impl Review {
             entry.connect_changed(move |entry| confirm.set_sensitive(plain_line(&entry.text())));
             dialog.content_area().pack_start(&entry, false, false, 10);
             entry.show();
-            entry.grab_focus();
+            if let Some(Input::Type(value)) = &self.proposal {
+                entry.set_text(value);
+                cancel.grab_focus();
+            } else {
+                entry.grab_focus();
+            }
             (field, entry)
         });
         dialog.set_default_response(gtk::ResponseType::Cancel);
@@ -231,7 +254,13 @@ pub fn review_input(window: Window, id: String, action: InputAction) -> Result<b
         (
             slot.turn.ok_or(STALE)?,
             slot.review
-                .take_if(|review| review.target.id.token() == id)
+                .take_if(|review| {
+                    review.target.id.token() == id
+                        && review
+                            .proposal
+                            .as_ref()
+                            .is_none_or(|input| InputAction::from(input) == action)
+                })
                 .ok_or(STALE)?,
         )
     };
