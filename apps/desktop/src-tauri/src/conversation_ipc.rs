@@ -4,6 +4,7 @@ use crate::{
     live_screen::LiveScreen,
     screen_consent,
 };
+use lookout::Point;
 use lookout_inference::{Chat, CodexTurn, LocalVision};
 use lookout_observation::DesktopCapture;
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,7 @@ pub fn ask_with_screen(window: Window, request: AskRequest, outcome: Channel<Ask
     start(window, request, outcome, Sharing::Once, false);
 }
 
+#[derive(Clone, Copy)]
 enum Sharing {
     Off,
     Once,
@@ -278,15 +280,16 @@ fn start(
                 used_screen,
                 highlight: Some(highlight),
             } => {
-                if let Some(layout) = layout
-                    && let Some(size) = source.as_ref().and_then(DesktopCapture::original_size)
+                if let (Some(layout), Some(capture)) = (layout, source.as_ref())
+                    && let Some(size) = capture.original_size()
                     && let Some(position) =
                         layout.locate(size, &highlight.point, highlight.frame_size())
                 {
+                    let check = sharing.target_check(&window, local, capture, &highlight.point);
                     let parent = window.clone();
                     let _ = window.run_on_main_thread(move || {
                         if let Ok(gtk) = parent.gtk_window() {
-                            desktop_overlay::show(&gtk, layout, position);
+                            desktop_overlay::show(&gtk, layout, position, check);
                         }
                     });
                 }
@@ -324,6 +327,22 @@ struct Access {
 }
 
 impl Sharing {
+    fn target_check(
+        self,
+        window: &Window,
+        local: bool,
+        capture: &DesktopCapture,
+        point: &Point,
+    ) -> Option<impl Fn() -> bool + use<>> {
+        let Self::Live(id) = self else { return None };
+        let target = capture.target_patch(point);
+        let host = window.clone();
+        Some(move || {
+            let frame = host.state::<LiveScreen>().latest(id, Instant::now(), local);
+            matches!((&target, frame), (Some(patch), Some(frame)) if patch.matches(&frame))
+        })
+    }
+
     fn authorize(
         self,
         live: &LiveScreen,

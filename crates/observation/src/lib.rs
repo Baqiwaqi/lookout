@@ -3,7 +3,7 @@ mod png;
 mod x11_capture;
 
 pub use png::{mark, marked_preview};
-pub use x11_capture::{X11Capture, X11Frame};
+pub use x11_capture::{TargetPatch, X11Capture, X11Frame};
 
 use anyhow::Result;
 use lookout::{Capture, Frame, Point};
@@ -25,6 +25,10 @@ impl DesktopCapture {
 
     pub fn original_size(&self) -> Option<(u32, u32)> {
         self.original_size.get().copied()
+    }
+
+    pub fn target_patch(&self, point: &Point) -> Option<TargetPatch> {
+        self.live.as_ref()?.target_patch(point)
     }
 
     pub fn marked_preview(&self, frame: Frame, point: &Point) -> Result<String> {

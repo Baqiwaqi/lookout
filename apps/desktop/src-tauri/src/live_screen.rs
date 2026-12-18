@@ -32,6 +32,17 @@ struct Session<T> {
     lifetime: watch::Sender<()>,
 }
 
+impl<T: Clone> Session<T> {
+    fn current_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        let (taken, frame) = self.latest.as_ref()?;
+        (self.id == id
+            && self.local == local
+            && now < self.expires
+            && now.duration_since(*taken) < MAX_AGE)
+            .then(|| frame.clone())
+    }
+}
+
 impl<T> Default for LiveScreen<T> {
     fn default() -> Self {
         Self(Mutex::new(None))
@@ -71,14 +82,19 @@ impl<T: Clone> LiveScreen<T> {
         true
     }
 
+    pub(crate) fn latest(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()?
+            .current_frame(id, now, local)
+    }
+
     pub(crate) fn snapshot(&self, id: u32, now: Instant, local: bool) -> Option<Snapshot<T>> {
         let mut active = self.0.lock().unwrap();
-        let session = active
-            .as_mut()
-            .filter(|s| s.id == id && s.local == local && now < s.expires)?;
-        let (taken, frame) = session.latest.as_ref()?;
-        (now.duration_since(*taken) < MAX_AGE).then(|| Snapshot {
-            frame: frame.clone(),
+        let session = active.as_mut()?;
+        Some(Snapshot {
+            frame: session.current_frame(id, now, local)?,
             revoked: session.lifetime.subscribe(),
             direct: session
                 .direct
@@ -110,14 +126,19 @@ mod tests {
         assert!(live.begin(2, now, false, None).is_none());
         assert!(live.snapshot(1, now, false).is_none());
         assert!(live.update(1, now, "first"));
+        assert_eq!(live.latest(1, now, false), Some("first"));
+        assert_eq!(live.latest(1, now, true), None);
+        assert_eq!(sender.capacity(), 0);
         let first = live.snapshot(1, now, false).unwrap();
         assert!(first.direct.is_some());
         assert_eq!(sender.capacity(), 1);
         sender.try_send(CodexTurn::direct()).unwrap();
         assert!(live.update(1, now, "second"));
         assert_eq!(first.frame, "first");
+        assert_eq!(live.latest(1, now, false), Some("second"));
         assert_eq!(live.snapshot(1, now, false).unwrap().frame, "second");
         live.stop(Some(1));
+        assert!(live.latest(1, now, false).is_none());
         assert!(worker.has_changed().is_err());
         assert!(sender.is_closed());
         assert!(first.revoked.has_changed().is_err());
@@ -152,8 +173,10 @@ mod tests {
         live.begin(1, now, false, None).unwrap();
         live.update(1, now, 1);
         assert!(live.snapshot(1, now + MAX_AGE, false).is_none());
+        assert!(live.latest(1, now + MAX_AGE, false).is_none());
         live.update(1, now + DURATION - Duration::from_millis(1), 2);
         assert!(live.snapshot(1, now + DURATION, false).is_none());
+        assert!(live.latest(1, now + DURATION, false).is_none());
         assert!(!live.update(1, now + DURATION, 3));
         live.stop(None);
         assert!(live.snapshot(1, now, false).is_none());
