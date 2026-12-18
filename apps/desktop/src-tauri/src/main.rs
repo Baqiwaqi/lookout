@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             webview.state::<LiveScreen>().stop(None);
         })
         .manage(conversation_ipc::Agent::configured())
+        .manage(conversation_ipc::LocalModel::configured())
         .on_window_event(|window, event| {
             if matches!(
                 event,
@@ -45,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             conversation_ipc::ask,
             conversation_ipc::ask_with_screen,
             conversation_ipc::ask_live,
+            conversation_ipc::point_locally,
             live_screen_ipc::start_live,
             live_screen_ipc::stop_live,
             conversation_ipc::stop,

@@ -24,6 +24,7 @@ pub(crate) struct Snapshot<T> {
 }
 
 struct Session<T> {
+    local: bool,
     direct: Option<mpsc::Receiver<CodexTurn>>,
     id: u32,
     expires: Instant,
@@ -42,6 +43,7 @@ impl<T: Clone> LiveScreen<T> {
         &self,
         id: u32,
         now: Instant,
+        local: bool,
         direct: Option<mpsc::Receiver<CodexTurn>>,
     ) -> Option<watch::Receiver<()>> {
         let mut active = self.0.lock().unwrap();
@@ -50,6 +52,7 @@ impl<T: Clone> LiveScreen<T> {
         }
         let (lifetime, receiver) = watch::channel(());
         *active = Some(Session {
+            local,
             direct,
             id,
             expires: now + DURATION,
@@ -68,9 +71,11 @@ impl<T: Clone> LiveScreen<T> {
         true
     }
 
-    pub(crate) fn snapshot(&self, id: u32, now: Instant) -> Option<Snapshot<T>> {
+    pub(crate) fn snapshot(&self, id: u32, now: Instant, local: bool) -> Option<Snapshot<T>> {
         let mut active = self.0.lock().unwrap();
-        let session = active.as_mut().filter(|s| s.id == id && now < s.expires)?;
+        let session = active
+            .as_mut()
+            .filter(|s| s.id == id && s.local == local && now < s.expires)?;
         let (taken, frame) = session.latest.as_ref()?;
         (now.duration_since(*taken) < MAX_AGE).then(|| Snapshot {
             frame: frame.clone(),
@@ -98,46 +103,59 @@ mod tests {
     fn each_question_pins_the_latest_frame_until_stop_revokes_the_turn() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        assert!(live.snapshot(1, now).is_none());
+        assert!(live.snapshot(1, now, false).is_none());
         let (sender, queue) = mpsc::channel(1);
         sender.try_send(CodexTurn::direct()).unwrap();
-        let worker = live.begin(1, now, Some(queue)).unwrap();
-        assert!(live.begin(2, now, None).is_none());
-        assert!(live.snapshot(1, now).is_none());
+        let worker = live.begin(1, now, false, Some(queue)).unwrap();
+        assert!(live.begin(2, now, false, None).is_none());
+        assert!(live.snapshot(1, now, false).is_none());
         assert!(live.update(1, now, "first"));
-        let first = live.snapshot(1, now).unwrap();
+        let first = live.snapshot(1, now, false).unwrap();
         assert!(first.direct.is_some());
         assert_eq!(sender.capacity(), 1);
         sender.try_send(CodexTurn::direct()).unwrap();
         assert!(live.update(1, now, "second"));
         assert_eq!(first.frame, "first");
-        assert_eq!(live.snapshot(1, now).unwrap().frame, "second");
+        assert_eq!(live.snapshot(1, now, false).unwrap().frame, "second");
         live.stop(Some(1));
         assert!(worker.has_changed().is_err());
         assert!(sender.is_closed());
         assert!(first.revoked.has_changed().is_err());
-        assert!(live.snapshot(1, now).is_none());
-        live.begin(2, now, None).unwrap();
+        assert!(live.snapshot(1, now, false).is_none());
+        live.begin(2, now, false, None).unwrap();
         assert!(!live.update(1, now, "late"));
         live.stop(Some(1));
-        assert!(live.snapshot(2, now).is_none());
+        assert!(live.snapshot(2, now, false).is_none());
         assert!(live.update(2, now, "new"));
-        assert!(live.snapshot(1, now).is_none());
-        assert_eq!(live.snapshot(2, now).unwrap().frame, "new");
-        assert!(live.snapshot(2, now).unwrap().direct.is_none());
+        assert!(live.snapshot(1, now, false).is_none());
+        assert_eq!(live.snapshot(2, now, false).unwrap().frame, "new");
+        assert!(live.snapshot(2, now, false).unwrap().direct.is_none());
+    }
+
+    #[test]
+    fn screen_permission_is_bound_to_the_selected_mode() {
+        let live = LiveScreen::default();
+        let now = Instant::now();
+        for local in [true, false] {
+            live.begin(1, now, local, None).unwrap();
+            live.update(1, now, 42);
+            assert!(live.snapshot(1, now, !local).is_none());
+            assert_eq!(live.snapshot(1, now, local).unwrap().frame, 42);
+            live.stop(None);
+        }
     }
 
     #[test]
     fn stale_frames_and_expired_permissions_are_never_used() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        live.begin(1, now, None).unwrap();
+        live.begin(1, now, false, None).unwrap();
         live.update(1, now, 1);
-        assert!(live.snapshot(1, now + MAX_AGE).is_none());
+        assert!(live.snapshot(1, now + MAX_AGE, false).is_none());
         live.update(1, now + DURATION - Duration::from_millis(1), 2);
-        assert!(live.snapshot(1, now + DURATION).is_none());
+        assert!(live.snapshot(1, now + DURATION, false).is_none());
         assert!(!live.update(1, now + DURATION, 3));
         live.stop(None);
-        assert!(live.snapshot(1, now).is_none());
+        assert!(live.snapshot(1, now, false).is_none());
     }
 }

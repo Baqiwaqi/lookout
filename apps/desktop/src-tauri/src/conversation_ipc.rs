@@ -4,7 +4,7 @@ use crate::{
     live_screen::LiveScreen,
     screen_consent,
 };
-use lookout_inference::{Chat, CodexTurn};
+use lookout_inference::{Chat, CodexTurn, LocalVision};
 use lookout_observation::DesktopCapture;
 use serde::{Deserialize, Serialize};
 use std::{env, time::Instant};
@@ -46,6 +46,7 @@ pub enum AskErrorCode {
     CodexFailed,
     CaptureFailed,
     LiveUnavailable,
+    LocalFailed,
     RequestFailed,
 }
 
@@ -69,6 +70,28 @@ fn outcome_without_marker(outcome: Outcome, codex: bool) -> AskOutcome {
                 AskErrorCode::RequestFailed
             },
         },
+    }
+}
+
+pub struct LocalModel(Option<Chat>);
+
+impl LocalModel {
+    pub fn configured() -> Self {
+        Self(Self::qwen())
+    }
+
+    fn qwen() -> Option<Chat> {
+        let port = env::var("LOOKOUT_LOCAL_PORT").ok()?.parse::<u16>().ok()?;
+        let key = env::var_os("LOOKOUT_LOCAL_KEY_FILE")
+            .map(std::fs::read_to_string)
+            .transpose()
+            .ok()?;
+        Chat::new(
+            &format!("http://127.0.0.1:{port}/v1"),
+            "qwen3-vl-4b".into(),
+            key.map(|s| s.trim().to_owned()),
+        )
+        .ok()
     }
 }
 
@@ -118,12 +141,12 @@ pub fn agent_name(agent: tauri::State<'_, Agent>) -> &'static str {
 
 #[tauri::command]
 pub fn ask(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
-    start(window, request, outcome, Sharing::Off);
+    start(window, request, outcome, Sharing::Off, false);
 }
 
 #[tauri::command]
 pub fn ask_with_screen(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
-    start(window, request, outcome, Sharing::Once);
+    start(window, request, outcome, Sharing::Once, false);
 }
 
 enum Sharing {
@@ -134,7 +157,23 @@ enum Sharing {
 
 #[tauri::command]
 pub fn ask_live(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, id: u32) {
-    start(window, request, outcome, Sharing::Live(id));
+    start(window, request, outcome, Sharing::Live(id), false);
+}
+
+#[tauri::command]
+pub fn point_locally(
+    window: Window,
+    request: AskRequest,
+    outcome: Channel<AskOutcome>,
+    id: Option<u32>,
+) {
+    start(
+        window,
+        request,
+        outcome,
+        id.map_or(Sharing::Once, Sharing::Live),
+        true,
+    );
 }
 
 #[tauri::command]
@@ -147,7 +186,13 @@ pub fn dismiss_overlay() {
     desktop_overlay::dismiss();
 }
 
-fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, sharing: Sharing) {
+fn start(
+    window: Window,
+    request: AskRequest,
+    outcome: Channel<AskOutcome>,
+    sharing: Sharing,
+    local: bool,
+) {
     let fail = |code| {
         let _ = outcome.send(AskOutcome::Error { code });
     };
@@ -155,18 +200,24 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
         return fail(AskErrorCode::EmptyQuestion);
     }
     let agent = window.state::<Agent>();
-    let Some(server) = agent.server() else {
+    if !local && agent.server().is_none() {
         return fail(AskErrorCode::ModelNotConfigured);
     };
-    let Some(turn) = window.state::<Conversation>().start(outcome.id()) else {
+    let Some(turn) = window.state::<Conversation>().start(outcome.id(), local) else {
         return fail(AskErrorCode::Busy);
     };
     desktop_overlay::dismiss();
-    let access = sharing.authorize(&window.state::<LiveScreen>(), || {
+    let access = sharing.authorize(&window.state::<LiveScreen>(), local, || {
         window.is_focused().unwrap_or(false)
-            && window
-                .gtk_window()
-                .is_ok_and(|parent| screen_consent::confirm(&parent, server))
+            && window.gtk_window().is_ok_and(|parent| {
+                if local {
+                    screen_consent::local(&parent, false)
+                } else {
+                    agent
+                        .server()
+                        .is_some_and(|server| screen_consent::confirm(&parent, server))
+                }
+            })
     });
     let Access {
         source,
@@ -181,9 +232,20 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
         }
     };
     let layout = source.as_ref().and_then(|_| Layout::current());
+    let exclude = layout
+        .as_ref()
+        .and_then(|l| l.window_bounds(&window.gtk_window().ok()?));
     tauri::async_runtime::spawn(async move {
         let agent = window.state::<Agent>();
         let ask = async {
+            if local {
+                let models = window.state::<LocalModel>();
+                let vision = LocalVision {
+                    fallback: models.0.as_ref(),
+                    exclude,
+                };
+                return turn.ask(&vision, source.as_ref(), &request.question).await;
+            }
             match agent.inner() {
                 Agent::Codex => {
                     let codex = direct.unwrap_or_else(|| {
@@ -245,6 +307,9 @@ fn start(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, shar
                     marker,
                 }
             }
+            Outcome::RequestFailed if local => AskOutcome::Error {
+                code: AskErrorCode::LocalFailed,
+            },
             reply => outcome_without_marker(reply, matches!(agent.inner(), Agent::Codex)),
         };
         let _ = outcome.send(result);
@@ -262,6 +327,7 @@ impl Sharing {
     fn authorize(
         self,
         live: &LiveScreen,
+        local: bool,
         confirm: impl FnOnce() -> bool,
     ) -> Result<Access, AskOutcome> {
         match self {
@@ -272,9 +338,11 @@ impl Sharing {
                 ..Access::default()
             }),
             Self::Live(id) => {
-                let snapshot = live.snapshot(id, Instant::now()).ok_or(AskOutcome::Error {
-                    code: AskErrorCode::LiveUnavailable,
-                })?;
+                let snapshot =
+                    live.snapshot(id, Instant::now(), local)
+                        .ok_or(AskOutcome::Error {
+                            code: AskErrorCode::LiveUnavailable,
+                        })?;
                 Ok(Access {
                     source: Some(DesktopCapture::live(snapshot.frame)),
                     revoked: Some(snapshot.revoked),
@@ -295,15 +363,15 @@ mod tests {
         let live = LiveScreen::default();
         let unexpected = || panic!("Unexpected prompt");
         assert!(matches!(
-            Sharing::Off.authorize(&live, unexpected),
+            Sharing::Off.authorize(&live, false, unexpected),
             Ok(Access { source: None, .. })
         ));
         assert!(matches!(
-            Sharing::Once.authorize(&live, || false),
+            Sharing::Once.authorize(&live, false, || false),
             Err(AskOutcome::Cancelled)
         ));
         assert!(matches!(
-            Sharing::Once.authorize(&live, || true),
+            Sharing::Once.authorize(&live, false, || true),
             Ok(Access {
                 source: Some(_),
                 revoked: None,
@@ -311,7 +379,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            Sharing::Live(1).authorize(&live, unexpected),
+            Sharing::Live(1).authorize(&live, false, unexpected),
             Err(AskOutcome::Error {
                 code: AskErrorCode::LiveUnavailable
             })

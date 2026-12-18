@@ -52,10 +52,28 @@ header {
   pointer-events: none;
 }
 
-.agent {
+.modes {
+  display: flex;
+  padding: 2px;
+  border: var(--border);
+  border-radius: 10px;
+  background: #101715;
+  margin: 0 6px 0 0;
+  min-width: 0;
+}
+
+.modes button {
+  width: auto;
+  padding: 0 11px;
+  height: 28px;
   font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0;
+  font-weight: 550;
+  border-radius: 7px;
+  color: #b6bfbc;
+}
+
+.modes button[aria-pressed="true"] {
+  background: #29473a;
   color: var(--mint);
 }
 
@@ -345,7 +363,13 @@ h1 {
 }
 
 @media (max-width: 520px) {
-  .agent {
+  .modes button {
+    padding: 0 7px;
+  }
+  .modes {
+    margin-right: 0;
+  }
+  .brand span {
     display: none;
   }
 }

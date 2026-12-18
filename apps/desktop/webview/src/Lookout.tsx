@@ -68,8 +68,24 @@ function useWindowControls(expanded: boolean, compactHeight: number) {
   return { error, resize, close };
 }
 
-function AgentName() {
-  const [name, setName] = React.useState("");
+function useMode(clear: () => void) {
+  const [local, setLocal] = React.useState(false);
+  const [pending, setPending] = React.useState(false);
+  const live: Live = useLiveScreen(local);
+  function select(next: boolean) {
+    if (local === next || pending || live.busy) return;
+    if (live.ready) live.stop();
+    dismissOverlay();
+    clear();
+    setLocal(next);
+  }
+  return { local, pending, setPending, live, select };
+}
+
+type Mode = Readonly<ReturnType<typeof useMode>>;
+
+function ModeSwitch({ mode }: { readonly mode: Mode }) {
+  const [name, setName] = React.useState("Agent");
   React.useEffect(() => {
     agentName()
       .then(setName)
@@ -77,15 +93,41 @@ function AgentName() {
         setName("Unknown agent");
       });
   }, []);
-  return <span className="agent">{name}</span>;
+  const disabled = mode.pending || mode.live.busy;
+  return (
+    <fieldset className="modes" aria-label="Assistant mode">
+      <button
+        type="button"
+        aria-pressed={mode.local}
+        disabled={disabled}
+        title="Find a target on this PC"
+        onClick={() => {
+          mode.select(true);
+        }}
+      >
+        Local
+      </button>
+      <button
+        type="button"
+        aria-pressed={!mode.local}
+        disabled={disabled}
+        title={name}
+        onClick={() => {
+          mode.select(false);
+        }}
+      >
+        {name.split(" · ")[0] ?? "Agent"}
+      </button>
+    </fieldset>
+  );
 }
 
 function WindowHeader({
   expanded,
   compactHeight,
-  live,
+  mode,
 }: {
-  readonly live: Live;
+  readonly mode: Mode;
   readonly expanded: boolean;
   readonly compactHeight: number;
 }) {
@@ -96,11 +138,11 @@ function WindowHeader({
     <header data-tauri-drag-region="">
       <div className="brand">
         <img src="/lookout.svg" alt="" width="34" height="27" />
-        Lookout
-        <AgentName />
+        <span>Lookout</span>
       </div>
       {error && <span role="alert">{error}</span>}
-      <LiveScreen live={live} />
+      <ModeSwitch mode={mode} />
+      <LiveScreen live={mode.live} />
       <button type="button" aria-label={sizeLabel} title={sizeLabel} onClick={resize}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path
@@ -121,7 +163,15 @@ function WindowHeader({
   );
 }
 
-function Welcome({ canDictate, live }: { readonly canDictate: boolean; readonly live: boolean }) {
+function Welcome({ canDictate, mode }: { readonly canDictate: boolean; readonly mode: Mode }) {
+  if (mode.local)
+    return (
+      <div className="welcome">
+        <h1>What should I point to?</h1>
+        <p>Try “Search” or “Show me the Save button”. The image stays on this PC.</p>
+      </div>
+    );
+  const live = mode.live.ready !== undefined;
   return (
     <div className="welcome">
       <img src="/lookout.svg" alt="" width="54" height="42" />
@@ -137,7 +187,15 @@ function Welcome({ canDictate, live }: { readonly canDictate: boolean; readonly 
   );
 }
 
-function Reply({ answer, dismiss }: { readonly answer: Answer; readonly dismiss: () => void }) {
+function Reply({
+  answer,
+  dismiss,
+  local,
+}: {
+  readonly local: boolean;
+  readonly answer: Answer;
+  readonly dismiss: () => void;
+}) {
   return (
     <output className="answer">
       {answer.marker !== null && (
@@ -146,7 +204,8 @@ function Reply({ answer, dismiss }: { readonly answer: Answer; readonly dismiss:
         </button>
       )}
       <span>
-        {answer.usedScreen ? "Screen shared" : "Text only"} · {answer.question}
+        {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
+        {answer.question}
       </span>
       {answer.marker !== null && (
         <img
@@ -163,7 +222,7 @@ function Reply({ answer, dismiss }: { readonly answer: Answer; readonly dismiss:
 
 function useReplies() {
   const [preview, setPreview] = React.useState("");
-  const [answer, setAnswer] = React.useState<Answer>();
+  const [answer, setAnswer] = React.useState<Answer | null>(null);
   function onDelta(delta: string | null) {
     setPreview((current) => (delta === null ? "" : current + delta));
   }
@@ -173,46 +232,46 @@ function useReplies() {
   }
   const hasMarker = Boolean(answer?.marker);
   const compactHeight = hasMarker ? 348 : answer || preview ? 250 : 120;
-  return { preview, answer, onDelta, onAnswer: setAnswer, dismiss, compactHeight };
+  function clear() {
+    setAnswer(null);
+  }
+  return { preview, answer, onDelta, onAnswer: setAnswer, dismiss, compactHeight, clear };
 }
 
 export function Lookout() {
-  const { preview, answer, onDelta, onAnswer, dismiss, compactHeight } = useReplies();
+  const { preview, answer, onDelta, onAnswer, dismiss, compactHeight, clear } = useReplies();
   const library = useSpeechModels();
-  const live = useLiveScreen();
+  const mode = useMode(clear);
+
+  const { live } = mode;
   const [settings, showSettings] = React.useState(false);
+  function toggleSettings() {
+    showSettings(!settings);
+  }
   const expanded = React.useSyncExternalStore(watchPanel, () => panel.matches);
   const canDictate = Boolean(library.settings?.selected) || library.settings?.external === true;
 
   return (
     <main className={expanded ? "expanded" : "compact"}>
-      <WindowHeader live={live} expanded={expanded} compactHeight={compactHeight} />
-      {expanded && (
-        <Sidebar
-          open={settings}
-          toggle={() => {
-            showSettings(!settings);
-          }}
-        />
-      )}
+      <WindowHeader mode={mode} expanded={expanded} compactHeight={compactHeight} />
+      {expanded && <Sidebar open={settings} toggle={toggleSettings} />}
       <section aria-label="Conversation">
         {expanded && settings ? (
-          <SpeechModels
-            library={library}
-            close={() => {
-              showSettings(false);
-            }}
-          />
+          <SpeechModels library={library} close={toggleSettings} />
         ) : preview ? (
           <output className="answer" aria-live="off">
             {preview}
           </output>
         ) : answer ? (
-          <Reply answer={answer} dismiss={dismiss} key={answer.question + answer.text} />
+          <Reply local={mode.local} answer={answer} dismiss={dismiss} />
         ) : (
-          expanded && <Welcome live={live.ready !== undefined} canDictate={canDictate} />
+          expanded && <Welcome mode={mode} canDictate={canDictate} />
         )}
         <Conversation
+          key={mode.local ? "local" : "agent"}
+          local={mode.local}
+          pending={mode.pending}
+          setPending={mode.setPending}
           liveId={live.ready?.id ?? null}
           direct={live.ready?.direct ?? false}
           liveError={live.error}

@@ -4,12 +4,14 @@ import type { AskOutcome, AskRequest, LiveStatus } from "./conversation.generate
 export function ask(
   request: Readonly<AskRequest>,
   screen: boolean,
+  local: boolean,
   liveId: number | null,
   receive: (result: Readonly<AskOutcome>) => void,
 ) {
   const outcome = new Channel<AskOutcome>(receive);
-  const started =
-    screen && liveId !== null
+  const started = local
+    ? invoke<void>("point_locally", { request, outcome, id: liveId })
+    : screen && liveId !== null
       ? invoke<void>("ask_live", { request, outcome, id: liveId })
       : invoke<void>(screen ? "ask_with_screen" : "ask", { request, outcome });
   started.catch(() => {
@@ -26,9 +28,9 @@ export function dismissOverlay() {
   void invoke<void>("dismiss_overlay").catch(() => null);
 }
 
-export function startLive(receive: (value: Readonly<LiveStatus>) => void) {
+export function startLive(local: boolean, receive: (value: Readonly<LiveStatus>) => void) {
   const status = new Channel<LiveStatus>(receive);
-  return { id: status.id, started: invoke<boolean>("start_live", { status }) };
+  return { id: status.id, started: invoke<boolean>("start_live", { local, status }) };
 }
 
 export function stopLive(id: number) {

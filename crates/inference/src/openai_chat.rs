@@ -32,7 +32,13 @@ impl Chat {
                 && endpoint.fragment().is_none(),
             "Expected an API base URL without credentials, query or fragment"
         );
-        let client = Client::builder()
+        let builder = Client::builder();
+        let builder = if endpoint.host_str() == Some("127.0.0.1") {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let client = builder
             .redirect(Policy::none())
             .timeout(Duration::from_secs(90))
             .build()?;

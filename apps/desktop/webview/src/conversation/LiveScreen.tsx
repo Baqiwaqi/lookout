@@ -2,7 +2,7 @@ import * as React from "react";
 import { startLive, stopLive } from "./conversation.ipc";
 import type { LiveStatus } from "./conversation.generated";
 
-export function useLiveScreen() {
+export function useLiveScreen(local: boolean) {
   const active = React.useRef<number | null>(null);
   const [ready, setReady] =
     React.useState<Readonly<{ id: number; seconds: number; direct: boolean }>>();
@@ -19,7 +19,7 @@ export function useLiveScreen() {
   function start() {
     setBusy(true);
     setError("");
-    const session = startLive((status: Readonly<LiveStatus>) => {
+    const session = startLive(local, (status: Readonly<LiveStatus>) => {
       if (active.current !== session.id) return;
       if (status.kind === "ready") {
         setReady({ id: session.id, seconds: status.seconds, direct: status.direct });

@@ -36,6 +36,19 @@ impl Layout {
         Some(Self { monitors, scale })
     }
 
+    pub fn window_bounds(&self, parent: &gtk::ApplicationWindow) -> Option<[f64; 4]> {
+        let width = f64::from(self.monitors.iter().map(|m| m.x() + m.width()).max()?);
+        let height = f64::from(self.monitors.iter().map(|m| m.y() + m.height()).max()?);
+        let (x, y) = parent.position();
+        let (w, h) = parent.size();
+        Some([
+            f64::from(x) / width,
+            f64::from(y) / height,
+            f64::from(x + w) / width,
+            f64::from(y + h) / height,
+        ])
+    }
+
     pub fn locate(
         &self,
         size: (u32, u32),
