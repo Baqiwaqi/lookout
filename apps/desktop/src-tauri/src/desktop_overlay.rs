@@ -125,10 +125,16 @@ fn ring_shape() -> Option<cairo::Region> {
     })
 }
 
-pub(crate) fn show(parent: &gtk::ApplicationWindow, layout: Layout, (x, y): (i32, i32)) {
+pub(crate) fn show(
+    parent: &gtk::ApplicationWindow,
+    layout: Layout,
+    (x, y): (i32, i32),
+    check: Option<impl Fn() -> bool + 'static>,
+) {
     if Layout::current().as_ref() != Some(&layout)
         || !parent.is_mapped()
         || covers_target(parent, x, y)
+        || check.as_ref().is_some_and(|current| !current())
     {
         return;
     }
@@ -159,6 +165,19 @@ pub(crate) fn show(parent: &gtk::ApplicationWindow, layout: Layout, (x, y): (i32
         display.flush();
     }
     ACTIVE.with(|active| active.set(Some(&popup)));
+    if let Some(current) = check {
+        let marker = popup.downgrade();
+        glib::timeout_add_local(Duration::from_millis(200), move || {
+            let Some(marker) = marker.upgrade().filter(|window| window.is_visible()) else {
+                return glib::ControlFlow::Break;
+            };
+            if !current() {
+                marker.close();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
     let on_move = parent.connect_configure_event({
         let popup = popup.clone();
         move |parent, _| {

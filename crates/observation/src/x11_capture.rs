@@ -1,6 +1,6 @@
 use crate::png;
 use anyhow::{Context, Result, ensure};
-use image::RgbImage;
+use image::{GenericImageView, RgbImage};
 use lookout::{Frame, Point};
 use std::sync::{Arc, Mutex};
 use x11rb::{
@@ -17,6 +17,22 @@ struct EncodedFrame {
 
 #[derive(Clone)]
 pub struct X11Frame(Arc<EncodedFrame>);
+
+pub struct TargetPatch {
+    size: (u32, u32),
+    left: u32,
+    top: u32,
+    pixels: RgbImage,
+}
+
+impl TargetPatch {
+    pub fn matches(&self, frame: &X11Frame) -> bool {
+        self.size == frame.original_size()
+            && self.pixels.enumerate_pixels().all(|(x, y, pixel)| {
+                frame.0.rgb.get_pixel_checked(self.left + x, self.top + y) == Some(pixel)
+            })
+    }
+}
 
 struct Session {
     connection: RustConnection,
@@ -150,6 +166,24 @@ impl X11Frame {
         }
     }
 
+    pub(super) fn target_patch(&self, point: &Point) -> Option<TargetPatch> {
+        let rgb = &self.0.rgb;
+        let (width, height) = rgb.dimensions();
+        rgb.get_pixel_checked(point.x, point.y)?;
+        const INNER_RADIUS: u32 = 10;
+        let radius = INNER_RADIUS * width / self.0.size.0;
+        let left = point.x.saturating_sub(radius);
+        let top = point.y.saturating_sub(radius);
+        let right = (point.x + radius + 1).min(width);
+        let bottom = (point.y + radius + 1).min(height);
+        Some(TargetPatch {
+            size: self.original_size(),
+            left,
+            top,
+            pixels: rgb.view(left, top, right - left, bottom - top).to_image(),
+        })
+    }
+
     pub(super) fn marked_preview(&self, point: &Point) -> Result<String> {
         png::marked_preview_rgb(&self.0.rgb, point)
     }
@@ -159,6 +193,29 @@ impl X11Frame {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn checks_the_target_without_matching_the_overlay_or_unrelated_changes() {
+        let mut data = vec![0; 80 * 80 * 4];
+        let frame = X11Frame::from_bgrx((80, 80), &data).unwrap();
+        let target = frame.target_patch(&Point { x: 40, y: 40 }).unwrap();
+        data[(40 * 80 + 64) * 4] = 255;
+        data[0] = 255;
+        assert!(target.matches(&X11Frame::from_bgrx((80, 80), &data).unwrap()));
+        assert!(!target.matches(&X11Frame::from_bgrx((160, 40), &data).unwrap()));
+        data[(40 * 80 + 42) * 4] = 255;
+        assert!(!target.matches(&X11Frame::from_bgrx((80, 80), &data).unwrap()));
+    }
+
+    #[test]
+    fn clips_the_target_at_the_edges_of_scaled_frames() {
+        let data = vec![0; 3840 * 24 * 4];
+        let frame = X11Frame::from_bgrx((3840, 24), &data).unwrap();
+        let target = frame.target_patch(&Point { x: 1919, y: 0 }).unwrap();
+        assert_eq!(target.pixels.dimensions(), (6, 6));
+        assert!(target.matches(&frame));
+        assert!(frame.target_patch(&Point { x: 1920, y: 0 }).is_none());
+    }
 
     #[test]
     fn converts_x11_blue_green_red_padding_to_opaque_rgba() {
