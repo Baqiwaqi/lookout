@@ -14,7 +14,8 @@ mod tests {
     use crate::{
         conversation_ipc::{AskErrorCode, AskOutcome, AskRequest},
         dictation_ipc::DictationOutcome,
-        live_screen_ipc::LiveStatus,
+        live_screen::Delivery,
+        live_screen_ipc::{AssistantMode, LiveStatus},
         speech::Language,
         speech_ipc::{SpeechModel, SpeechSettings},
     };
@@ -30,6 +31,8 @@ mod tests {
                 AskRequest::decl(&config),
                 AskOutcome::decl(&config),
                 AskErrorCode::decl(&config),
+                AssistantMode::decl(&config),
+                Delivery::decl(&config),
                 LiveStatus::decl(&config),
             ],
         );

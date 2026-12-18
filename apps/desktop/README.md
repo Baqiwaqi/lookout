@@ -21,8 +21,9 @@ Run `npm run build` in `apps/desktop/webview` before Rust checks or after editin
 
 ## Local pointing
 
-Choose **Local**, type a visible label and press Enter. Confirm the screenshot or start **Live screen** first.
-Switch back to **Codex** for reasoning. Switching ends live capture.
+**Auto** points locally for requests like "Find the Save button" and sends other questions to Codex or your configured model.
+Check the provider above your draft. Choosing **Local** or **Codex** stops Live screen and keeps your draft.
+In Auto, choose **Keep images local** or **Allow on request** when you start Live screen.
 
 Install Tesseract with English data. For icons, set `LOOKOUT_LOCAL_PORT` to a Qwen3-VL-4B server on 127.0.0.1 and `LOOKOUT_LOCAL_KEY_FILE` if it requires a key.
 

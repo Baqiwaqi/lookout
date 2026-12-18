@@ -1,11 +1,11 @@
 import * as React from "react";
 import { startLive, stopLive } from "./conversation.ipc";
-import type { LiveStatus } from "./conversation.generated";
+import type { LiveSession } from "./routing";
+import type { AssistantMode, LiveStatus } from "./conversation.generated";
 
-export function useLiveScreen(local: boolean) {
+export function useLiveScreen(mode: AssistantMode) {
   const active = React.useRef<number | null>(null);
-  const [ready, setReady] =
-    React.useState<Readonly<{ id: number; seconds: number; direct: boolean }>>();
+  const [ready, setReady] = React.useState<LiveSession>();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
 
@@ -19,10 +19,10 @@ export function useLiveScreen(local: boolean) {
   function start() {
     setBusy(true);
     setError("");
-    const session = startLive(local, (status: Readonly<LiveStatus>) => {
+    const session = startLive(mode, (status: Readonly<LiveStatus>) => {
       if (active.current !== session.id) return;
       if (status.kind === "ready") {
-        setReady({ id: session.id, seconds: status.seconds, direct: status.direct });
+        setReady({ id: session.id, ...status });
         setBusy(false);
       } else {
         finish(status.kind === "failed" ? "Live screen stopped. Capture failed." : "");

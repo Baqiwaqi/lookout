@@ -4,15 +4,9 @@ export function closeWindow() {
   return getCurrentWindow().close();
 }
 
-export async function resizeWindow(expand: boolean, compactHeight: number) {
+export function resizeWindow(expand: boolean, compactHeight: number) {
   const size = expand
     ? new LogicalSize(Math.min(900, screen.availWidth), Math.min(660, screen.availHeight))
     : new LogicalSize(600, compactHeight);
-  const current = getCurrentWindow();
-  const resized = new Promise<Event>((resolve) => {
-    window.addEventListener("resize", resolve, { once: true });
-  });
-  await current.setSize(size);
-  await resized;
-  await current.center();
+  return getCurrentWindow().setSize(size);
 }

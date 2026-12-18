@@ -1,7 +1,8 @@
 import * as React from "react";
 import { Microphone, usePushToTalk } from "../voice/PushToTalk";
 import { ask, dismissOverlay } from "./conversation.ipc";
-import type { AskErrorCode } from "./conversation.generated";
+import { routeQuestion, type LiveSession } from "./routing";
+import type { AskErrorCode, AssistantMode } from "./conversation.generated";
 
 const errors: Record<AskErrorCode, string> = {
   empty_question: "Enter a question.",
@@ -17,16 +18,16 @@ const errors: Record<AskErrorCode, string> = {
 export type Answer = {
   readonly question: string;
   readonly text: string;
-  readonly usedScreen: boolean;
+  readonly provider: string;
   readonly marker: string | null;
 };
 
 type Props = {
-  readonly local: boolean;
+  readonly mode: AssistantMode;
+  readonly agent: string;
   readonly pending: boolean;
   readonly setPending: (pending: boolean) => void;
-  readonly direct: boolean;
-  readonly liveId: number | null;
+  readonly session: LiveSession | undefined;
   readonly liveError: string;
   readonly expanded: boolean;
   readonly onDelta: (delta: string | null) => void;
@@ -53,10 +54,11 @@ function useDraft(pending: boolean) {
   return { question, draft, setDraft, voice, edit, error: voice.error || error, setError };
 }
 
-function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: Props) {
+function useQuestion({ onAnswer, onDelta, mode, agent, session, pending, setPending }: Props) {
   const active = React.useRef<ReturnType<typeof ask> | null>(null);
   const field = useDraft(pending);
   const { draft, voice, setDraft, setError } = field;
+  const { local, liveId } = routeQuestion(mode, draft, session);
   const disabled = !draft.trim() || voice.status !== "idle" || pending;
 
   function send(screen: boolean) {
@@ -79,7 +81,9 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
         onAnswer({
           question: draft,
           text: result.text,
-          usedScreen: result.used_screen,
+          provider: local
+            ? "Local"
+            : agent + (result.used_screen ? " · Screen shared" : " · Text only"),
           marker: result.marker,
         });
       }
@@ -93,7 +97,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
     });
   }
 
-  return { ...field, local, pending, disabled, send, cancel };
+  return { ...field, local, live: liveId !== null, pending, disabled, send, cancel };
 }
 
 type Question = Readonly<
@@ -175,34 +179,38 @@ function useEscape(action: () => void) {
   }, []);
 }
 
-function screenHint(props: Props) {
-  if (props.local)
-    return props.liveId === null
-      ? "Enter to confirm a local screenshot"
-      : "Enter to find on this PC";
-  if (props.liveId === null) return "";
-  return props.direct
-    ? "Enter sends screen · Ctrl+Enter text only"
-    : "Enter with screen · Ctrl+Enter text only";
+function screenHint(
+  props: Props,
+  turn: Readonly<Pick<ReturnType<typeof useQuestion>, "local" | "live" | "draft">>,
+) {
+  if (props.mode === "auto" && !turn.draft.trim())
+    return `Local for pointing · ${props.agent} for questions`;
+  if (turn.local) return turn.live ? "Local · Enter to point" : "Local · Confirm on Enter";
+  if (!turn.live) return `${props.agent} · Text only`;
+  return props.session?.delivery === "with_question"
+    ? `${props.agent} · Share on Enter · Ctrl+Enter text only`
+    : `${props.agent} · Screen on request · Ctrl+Enter text only`;
 }
 
 export function Conversation(props: Props) {
   const turn = useQuestion(props);
-  const { question, pending } = turn;
+  const { question, pending, live } = turn;
   const error = turn.error || props.liveError;
-  const live = props.liveId !== null;
   useEscape(pending ? turn.cancel : dismissOverlay);
   React.useLayoutEffect(() => {
     if (!pending) question.current?.focus();
   }, [pending, question]);
+  const sessionId = props.session?.id;
+  const previous = React.useRef(props.mode);
   React.useLayoutEffect(() => {
-    if (live) question.current?.focus();
-  }, [live, question]);
+    if (sessionId !== undefined || previous.current !== props.mode) question.current?.focus();
+    previous.current = props.mode;
+  }, [sessionId, question, props.mode]);
 
   function keyDown(event: Key) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (props.local && event.ctrlKey) return;
+      if (turn.local && event.ctrlKey) return;
       if (!event.repeat) turn.send(live && !event.ctrlKey);
     }
   }
@@ -212,15 +220,16 @@ export function Conversation(props: Props) {
       <div className="draft">
         {error && <p role="alert">{error}</p>}
         <output>
-          {pending && (props.local ? "Finding locally… Esc to stop" : "Asking… Esc to stop")}
-          {!pending && !error && turn.voice.status === "idle" && screenHint(props)}
+          {pending &&
+            (turn.local ? "Finding locally… Esc to stop" : `Asking ${props.agent}… Esc to stop`)}
+          {!pending && !error && turn.voice.status === "idle" && screenHint(props, turn)}
           {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
           {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}
         </output>
         <textarea
           ref={question}
           aria-label="Question"
-          placeholder={props.local ? "Find a button or label…" : "Ask Lookout…"}
+          placeholder={props.mode === "local" ? "Find a button or label…" : "Ask Lookout…"}
           rows={props.expanded ? 3 : 1}
           value={turn.draft}
           readOnly={pending}

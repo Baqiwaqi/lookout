@@ -21,6 +21,26 @@ pub(crate) fn local(parent: &gtk::ApplicationWindow, live: bool) -> bool {
     response(dialog) == ResponseType::Accept
 }
 
+pub(crate) fn auto(parent: &gtk::ApplicationWindow, server: Option<&str>) -> Option<Delivery> {
+    let Some(server) = server else {
+        return local(parent, true).then_some(Delivery::Local);
+    };
+    let dialog = prompt(
+        parent,
+        "Use Live screen in Auto for 10 minutes?",
+        &format!(
+            "Lookout captures your entire desktop about once a second, including other windows and notifications. Pointing stays on this PC. Other questions go to {server} as text.\n\nAllow on request also lets {server} request one image per question. Ctrl+Enter sends text only."
+        ),
+    );
+    dialog.add_button("Keep images local", ResponseType::Accept);
+    dialog.add_button("Allow on request", ResponseType::Yes);
+    match response(dialog) {
+        ResponseType::Accept => Some(Delivery::Local),
+        ResponseType::Yes => Some(Delivery::Both),
+        _ => None,
+    }
+}
+
 pub(crate) fn confirm(parent: &gtk::ApplicationWindow, server: &str) -> bool {
     let dialog = prompt(
         parent,

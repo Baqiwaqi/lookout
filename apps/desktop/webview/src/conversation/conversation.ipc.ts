@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AskOutcome, AskRequest, LiveStatus } from "./conversation.generated";
+import type { AskOutcome, AskRequest, AssistantMode, LiveStatus } from "./conversation.generated";
 
 export function ask(
   request: Readonly<AskRequest>,
@@ -28,9 +28,9 @@ export function dismissOverlay() {
   void invoke<void>("dismiss_overlay").catch(() => null);
 }
 
-export function startLive(local: boolean, receive: (value: Readonly<LiveStatus>) => void) {
+export function startLive(mode: AssistantMode, receive: (value: Readonly<LiveStatus>) => void) {
   const status = new Channel<LiveStatus>(receive);
-  return { id: status.id, started: invoke<boolean>("start_live", { local, status }) };
+  return { id: status.id, started: invoke<boolean>("start_live", { mode, status }) };
 }
 
 export function stopLive(id: number) {

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Conversation, type Answer } from "./conversation/Conversation";
 import { LiveScreen, useLiveScreen, type Live } from "./conversation/LiveScreen";
+import type { AssistantMode } from "./conversation/conversation.generated";
 import { agentName, dismissOverlay } from "./conversation/conversation.ipc";
 import { closeWindow, resizeWindow } from "./window.ipc";
 import "./lookout.css";
@@ -69,22 +70,16 @@ function useWindowControls(expanded: boolean, compactHeight: number) {
 }
 
 function useMode(clear: () => void) {
-  const [local, setLocal] = React.useState(false);
+  const [selected, setSelected] = React.useState<AssistantMode>("auto");
   const [pending, setPending] = React.useState(false);
-  const live: Live = useLiveScreen(local);
-  function select(next: boolean) {
-    if (local === next || pending || live.busy) return;
+  const live: Live = useLiveScreen(selected);
+  function select(next: AssistantMode) {
+    if (selected === next || pending || live.busy) return;
     if (live.ready) live.stop();
     dismissOverlay();
     clear();
-    setLocal(next);
+    setSelected(next);
   }
-  return { local, pending, setPending, live, select };
-}
-
-type Mode = Readonly<ReturnType<typeof useMode>>;
-
-function ModeSwitch({ mode }: { readonly mode: Mode }) {
   const [name, setName] = React.useState("Agent");
   React.useEffect(() => {
     agentName()
@@ -93,31 +88,34 @@ function ModeSwitch({ mode }: { readonly mode: Mode }) {
         setName("Unknown agent");
       });
   }, []);
-  const disabled = mode.pending || mode.live.busy;
+  const agent = name.split(" · ")[0] ?? "Agent";
+  return { selected, pending, setPending, live, select, name, agent };
+}
+
+type Mode = Readonly<ReturnType<typeof useMode>>;
+
+function ModeSwitch({ mode }: { readonly mode: Mode }) {
+  const options = [
+    { value: "auto", label: "Auto", title: `Point locally and ask ${mode.agent} other questions` },
+    { value: "local", label: "Local", title: "Find a target on this PC" },
+    { value: "agent", label: mode.agent, title: mode.name },
+  ] as const;
   return (
     <fieldset className="modes" aria-label="Assistant mode">
-      <button
-        type="button"
-        aria-pressed={mode.local}
-        disabled={disabled}
-        title="Find a target on this PC"
-        onClick={() => {
-          mode.select(true);
-        }}
-      >
-        Local
-      </button>
-      <button
-        type="button"
-        aria-pressed={!mode.local}
-        disabled={disabled}
-        title={name}
-        onClick={() => {
-          mode.select(false);
-        }}
-      >
-        {name.split(" · ")[0] ?? "Agent"}
-      </button>
+      {options.map(({ value, label, title }) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={mode.selected === value}
+          disabled={mode.pending || mode.live.busy}
+          title={title}
+          onClick={() => {
+            mode.select(value);
+          }}
+        >
+          {label}
+        </button>
+      ))}
     </fieldset>
   );
 }
@@ -164,7 +162,7 @@ function WindowHeader({
 }
 
 function Welcome({ canDictate, mode }: { readonly canDictate: boolean; readonly mode: Mode }) {
-  if (mode.local)
+  if (mode.selected === "local")
     return (
       <div className="welcome">
         <h1>What should I point to?</h1>
@@ -177,25 +175,19 @@ function Welcome({ canDictate, mode }: { readonly canDictate: boolean; readonly 
       <img src="/lookout.svg" alt="" width="54" height="42" />
       <h1>What can I help with?</h1>
       <p>
-        {canDictate
-          ? live
-            ? "Hold F8 to dictate · Enter uses Live screen"
-            : "Hold F8 to dictate · Enter sends text only"
-          : "Choose a speech model in Settings to use F8."}
+        {mode.selected === "auto"
+          ? `Ask me to point to a button or ask ${mode.agent} a question.`
+          : canDictate
+            ? live
+              ? "Hold F8 to dictate · Enter uses Live screen"
+              : "Hold F8 to dictate · Enter sends text only"
+            : "Choose a speech model in Settings to use F8."}
       </p>
     </div>
   );
 }
 
-function Reply({
-  answer,
-  dismiss,
-  local,
-}: {
-  readonly local: boolean;
-  readonly answer: Answer;
-  readonly dismiss: () => void;
-}) {
+function Reply({ answer, dismiss }: { readonly answer: Answer; readonly dismiss: () => void }) {
   return (
     <output className="answer">
       {answer.marker !== null && (
@@ -204,8 +196,7 @@ function Reply({
         </button>
       )}
       <span>
-        {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
-        {answer.question}
+        {answer.provider} · {answer.question}
       </span>
       {answer.marker !== null && (
         <img
@@ -263,17 +254,16 @@ export function Lookout() {
             {preview}
           </output>
         ) : answer ? (
-          <Reply local={mode.local} answer={answer} dismiss={dismiss} />
+          <Reply answer={answer} dismiss={dismiss} />
         ) : (
           expanded && <Welcome mode={mode} canDictate={canDictate} />
         )}
         <Conversation
-          key={mode.local ? "local" : "agent"}
-          local={mode.local}
+          mode={mode.selected}
+          agent={mode.agent}
           pending={mode.pending}
           setPending={mode.setPending}
-          liveId={live.ready?.id ?? null}
-          direct={live.ready?.direct ?? false}
+          session={live.ready}
           liveError={live.error}
           expanded={expanded}
           onAnswer={onAnswer}
