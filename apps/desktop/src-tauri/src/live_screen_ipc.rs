@@ -22,9 +22,13 @@ pub enum LiveStatus {
 }
 
 #[tauri::command]
-pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &'static str> {
+pub fn start_live(
+    window: Window,
+    local: bool,
+    status: Channel<LiveStatus>,
+) -> Result<bool, &'static str> {
     let agent = window.state::<Agent>();
-    let server = agent.server().ok_or("Choose a model first.")?;
+
     if !gdk::Display::default().is_some_and(|display| display.backend().is_x11()) {
         return Err("Live screen requires X11.");
     }
@@ -34,9 +38,13 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
     if !window.is_focused().unwrap_or(false) {
         return Ok(false);
     }
-    let Some(delivery) =
+    let delivery = if local {
+        screen_consent::local(&parent, true).then_some(Delivery::OnRequest)
+    } else {
+        let server = agent.server().ok_or("Choose a model first.")?;
         screen_consent::confirm_live(&parent, server, matches!(agent.inner(), Agent::Codex))
-    else {
+    };
+    let Some(delivery) = delivery else {
         return Ok(false);
     };
     if !parent.is_mapped() {
@@ -49,7 +57,7 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
     let direct = delivery == Delivery::WithQuestion;
     let mut stopped = window
         .state::<LiveScreen>()
-        .begin(id, start, direct.then_some(queue))
+        .begin(id, start, local, direct.then_some(queue))
         .ok_or("Live screen is already on.")?;
     tauri::async_runtime::spawn(async move {
         let live = window.state::<LiveScreen>();

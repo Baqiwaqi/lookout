@@ -1,6 +1,26 @@
 use crate::live_screen::Delivery;
 use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
 
+pub(crate) fn local(parent: &gtk::ApplicationWindow, live: bool) -> bool {
+    let (title, action) = if live {
+        ("Use Live screen locally for 10 minutes?", "Start locally")
+    } else {
+        ("Find this target on your desktop?", "Find locally")
+    };
+    let scope = if live {
+        "Lookout captures your entire desktop about once a second. Enter searches the latest image."
+    } else {
+        "Lookout captures your entire desktop once, including other windows and notifications."
+    };
+    let dialog = prompt(
+        parent,
+        title,
+        &format!("{scope} Your question and screenshot stay on this PC."),
+    );
+    dialog.add_button(action, ResponseType::Accept);
+    response(dialog) == ResponseType::Accept
+}
+
 pub(crate) fn confirm(parent: &gtk::ApplicationWindow, server: &str) -> bool {
     let dialog = prompt(
         parent,

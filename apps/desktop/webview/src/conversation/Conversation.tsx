@@ -8,6 +8,7 @@ const errors: Record<AskErrorCode, string> = {
   busy: "Wait for the current answer.",
   model_not_configured: "Set LOOKOUT_AGENT=codex or LOOKOUT_MODEL.",
   codex_failed: "Check Codex and run codex login if needed.",
+  local_failed: "Local vision failed. Try the exact label or check the local model.",
   live_unavailable: "Live screen is unavailable. Try sharing again.",
   capture_failed: "Capture failed. Check gnome-screenshot.",
   request_failed: "Lookout could not get a valid reply.",
@@ -21,6 +22,9 @@ export type Answer = {
 };
 
 type Props = {
+  readonly local: boolean;
+  readonly pending: boolean;
+  readonly setPending: (pending: boolean) => void;
   readonly direct: boolean;
   readonly liveId: number | null;
   readonly liveError: string;
@@ -49,9 +53,8 @@ function useDraft(pending: boolean) {
   return { question, draft, setDraft, voice, edit, error: voice.error || error, setError };
 }
 
-function useQuestion({ onAnswer, onDelta, liveId }: Props) {
+function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: Props) {
   const active = React.useRef<ReturnType<typeof ask> | null>(null);
-  const [pending, setPending] = React.useState(false);
   const field = useDraft(pending);
   const { draft, voice, setDraft, setError } = field;
   const disabled = !draft.trim() || voice.status !== "idle" || pending;
@@ -61,7 +64,7 @@ function useQuestion({ onAnswer, onDelta, liveId }: Props) {
     setError("");
     voice.clearError();
     setPending(true);
-    const stop = ask({ question: draft }, screen, liveId, (result) => {
+    const stop = ask({ question: draft }, screen, local, liveId, (result) => {
       if (active.current !== stop) return;
       if (result.kind === "delta") {
         onDelta(result.text);
@@ -90,51 +93,56 @@ function useQuestion({ onAnswer, onDelta, liveId }: Props) {
     });
   }
 
-  return { ...field, pending, disabled, send, cancel };
+  return { ...field, local, pending, disabled, send, cancel };
 }
 
 type Question = Readonly<
-  Pick<ReturnType<typeof useQuestion>, "pending" | "disabled" | "send" | "cancel">
+  Pick<ReturnType<typeof useQuestion>, "local" | "pending" | "disabled" | "send" | "cancel">
 > & { readonly voice: Readonly<ReturnType<typeof usePushToTalk>> };
 
+function StopButton({ cancel }: { readonly cancel: () => void }) {
+  return (
+    <button type="button" className="send" aria-label="Stop" title="Stop" onClick={cancel}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+      </svg>
+    </button>
+  );
+}
+
 function Controls({ turn, live }: { readonly turn: Question; readonly live: boolean }) {
-  if (turn.pending)
-    return (
-      <button type="button" className="send" aria-label="Stop" title="Stop" onClick={turn.cancel}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-        </svg>
-      </button>
-    );
+  if (turn.pending) return <StopButton cancel={turn.cancel} />;
   return (
     <>
-      <button
-        type="button"
-        disabled={turn.disabled}
-        aria-label={live ? "Send text only" : "Ask with screen"}
-        title={live ? "Send text only · Ctrl+Enter" : "Ask with screen · Confirm before sharing"}
-        onClick={() => {
-          turn.send(!live);
-        }}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {live ? (
-            <path d="M5 8h14M5 12h10M5 16h7" />
-          ) : (
-            <>
-              <rect x="2" y="4" width="20" height="14" rx="2" />
-              <path d="M12 18v3m-4 0h8" />
-            </>
-          )}
-        </svg>
-      </button>
+      {!turn.local && (
+        <button
+          type="button"
+          disabled={turn.disabled}
+          aria-label={live ? "Send text only" : "Ask with screen"}
+          title={live ? "Send text only · Ctrl+Enter" : "Ask with screen · Confirm before sharing"}
+          onClick={() => {
+            turn.send(!live);
+          }}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            {live ? (
+              <path d="M5 8h14M5 12h10M5 16h7" />
+            ) : (
+              <>
+                <rect x="2" y="4" width="20" height="14" rx="2" />
+                <path d="M12 18v3m-4 0h8" />
+              </>
+            )}
+          </svg>
+        </button>
+      )}
       <Microphone voice={turn.voice} />
       <button
         className="send"
         type="button"
         disabled={turn.disabled}
-        aria-label="Send"
-        title={live ? "Ask with Live screen" : "Send text only"}
+        aria-label={turn.local ? "Find locally" : "Send"}
+        title={turn.local ? "Find locally" : live ? "Ask with Live screen" : "Send text only"}
         onClick={() => {
           turn.send(live);
         }}
@@ -167,8 +175,13 @@ function useEscape(action: () => void) {
   }, []);
 }
 
-function screenHint(direct: boolean) {
-  return direct
+function screenHint(props: Props) {
+  if (props.local)
+    return props.liveId === null
+      ? "Enter to confirm a local screenshot"
+      : "Enter to find on this PC";
+  if (props.liveId === null) return "";
+  return props.direct
     ? "Enter sends screen · Ctrl+Enter text only"
     : "Enter with screen · Ctrl+Enter text only";
 }
@@ -189,6 +202,7 @@ export function Conversation(props: Props) {
   function keyDown(event: Key) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
+      if (props.local && event.ctrlKey) return;
       if (!event.repeat) turn.send(live && !event.ctrlKey);
     }
   }
@@ -198,15 +212,15 @@ export function Conversation(props: Props) {
       <div className="draft">
         {error && <p role="alert">{error}</p>}
         <output>
-          {pending && "Asking… Esc to stop"}
-          {live && !pending && !error && turn.voice.status === "idle" && screenHint(props.direct)}
+          {pending && (props.local ? "Finding locally… Esc to stop" : "Asking… Esc to stop")}
+          {!pending && !error && turn.voice.status === "idle" && screenHint(props)}
           {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
           {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}
         </output>
         <textarea
           ref={question}
           aria-label="Question"
-          placeholder="Ask Lookout…"
+          placeholder={props.local ? "Find a button or label…" : "Ask Lookout…"}
           rows={props.expanded ? 3 : 1}
           value={turn.draft}
           readOnly={pending}

@@ -12,6 +12,7 @@ struct State {
 }
 
 pub(crate) struct Turn {
+    local: bool,
     state: Arc<Mutex<State>>,
     session: Session,
     cancelled: watch::Receiver<()>,
@@ -47,7 +48,7 @@ pub(crate) enum Outcome {
 }
 
 impl Conversation {
-    pub(crate) fn start(&self, id: u32) -> Option<Turn> {
+    pub(crate) fn start(&self, id: u32, local: bool) -> Option<Turn> {
         let mut state = self.0.lock().unwrap();
         if state.active.is_some() {
             return None;
@@ -56,7 +57,12 @@ impl Conversation {
         state.active = Some((id, cancel));
         Some(Turn {
             state: self.0.clone(),
-            session: std::mem::take(&mut state.session),
+            local,
+            session: if local {
+                Session::default()
+            } else {
+                std::mem::take(&mut state.session)
+            },
             cancelled,
         })
     }
@@ -110,7 +116,9 @@ impl Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap();
-        state.session = std::mem::take(&mut self.session);
+        if !self.local {
+            state.session = std::mem::take(&mut self.session);
+        }
         state.active = None;
     }
 }
@@ -169,7 +177,7 @@ mod tests {
         let chat = Conversation::default();
         let screen = Screen::default();
         let outcome = chat
-            .start(1)
+            .start(1, false)
             .unwrap()
             .ask(&Assistant, Some(&screen), "Search")
             .await;
@@ -188,13 +196,13 @@ mod tests {
         assert_eq!(screen.0.load(Ordering::Relaxed), 1);
 
         let outcome = chat
-            .start(2)
+            .start(2, false)
             .unwrap()
             .ask(&Assistant, None::<&Screen>, "Observe anyway")
             .await;
         assert_eq!(outcome, Outcome::RequestFailed);
         let outcome = chat
-            .start(3)
+            .start(3, false)
             .unwrap()
             .ask(&Assistant, None::<&Screen>, "Follow up")
             .await;
@@ -209,11 +217,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_questions_neither_receive_nor_change_agent_history() {
+        let chat = Conversation::default();
+        let screen = Screen::default();
+        chat.start(1, false)
+            .unwrap()
+            .ask(&Assistant, Some(&screen), "Search")
+            .await;
+        let local = chat.start(2, true).unwrap();
+        assert!(local.session.history().is_empty());
+        local.ask(&Assistant, Some(&screen), "General").await;
+        let remote = chat.start(3, false).unwrap();
+        assert_eq!(remote.session.history().len(), 1);
+        assert_eq!(remote.session.history()[0].question, "Search");
+    }
+
+    #[tokio::test]
     async fn consent_alone_does_not_capture() {
         let chat = Conversation::default();
         let screen = Screen::default();
         let outcome = chat
-            .start(1)
+            .start(1, false)
             .unwrap()
             .ask(&Assistant, Some(&screen), "General")
             .await;
@@ -232,18 +256,18 @@ mod tests {
     async fn stop_targets_only_the_pending_turn_and_preserves_prior_history() {
         let chat = Conversation::default();
         let screen = Screen::default();
-        chat.start(1)
+        chat.start(1, false)
             .unwrap()
             .ask(&Assistant, Some(&screen), "Search")
             .await;
-        let turn = chat.start(2).unwrap();
+        let turn = chat.start(2, false).unwrap();
         let (outcome, ()) = tokio::join!(biased; turn.ask(&Assistant, Some(&screen), "Wait"), async {
-            assert!(chat.start(3).is_none());
+            assert!(chat.start(3, false).is_none());
             chat.cancel(Some(2));
-            assert!(chat.start(3).is_none());
+            assert!(chat.start(3, false).is_none());
         });
         assert_eq!(outcome, Outcome::Cancelled);
-        let next = chat.start(3).unwrap();
+        let next = chat.start(3, false).unwrap();
         chat.cancel(Some(2));
         let outcome = next.ask(&Assistant, None::<&Screen>, "Follow up").await;
         assert_eq!(

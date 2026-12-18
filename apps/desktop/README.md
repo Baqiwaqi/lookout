@@ -19,6 +19,13 @@ npm run desktop
 
 Run `npm run build` in `apps/desktop/webview` before Rust checks or after editing the webview.
 
+## Local pointing
+
+Choose **Local**, type a visible label and press Enter. Confirm the screenshot or start **Live screen** first.
+Switch back to **Codex** for reasoning. Switching ends live capture.
+
+Install Tesseract with English data. For icons, set `LOOKOUT_LOCAL_PORT` to a Qwen3-VL-4B server on 127.0.0.1 and `LOOKOUT_LOCAL_KEY_FILE` if it requires a key.
+
 ## Ask a question
 
 Type a question or hold F8 to dictate. For dictation, choose a speech model
