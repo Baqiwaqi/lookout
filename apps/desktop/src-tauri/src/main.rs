@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            click_ipc::review_click,
+            click_ipc::review_input,
             conversation_ipc::agent_name,
             conversation_ipc::ask,
             conversation_ipc::ask_with_screen,

@@ -1,3 +1,4 @@
+use crate::atspi_text::{Bounds, Owner};
 use crate::click_confirmation::{
     ClickConfirmation, ClickExecutor, ClickProposal, ConfirmError, Control, DesktopPoint,
     ProposalId,
@@ -7,7 +8,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         xproto::{
-            BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt, EventMask, GrabMode,
+            AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt, EventMask, GrabMode,
             GrabStatus, KeyButMask,
         },
         xtest::ConnectionExt as _,
@@ -58,6 +59,63 @@ impl X11Click {
             window = at.child;
         }
         None
+    }
+
+    pub fn owner(&self, control: &Control, scale: i32) -> Option<Owner> {
+        let connection = &self.connection;
+        let atom = connection
+            .intern_atom(true, b"_NET_WM_PID")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let mut window = u32::try_from(control.window_id).ok()?;
+        let mut client = None;
+        for _ in 0..32 {
+            if client.is_none() {
+                let property = connection
+                    .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                if let Some(pid) = property.value32().and_then(|mut values| values.next()) {
+                    if pid == 0 || pid == std::process::id() {
+                        return None;
+                    }
+                    client = Some((pid, window));
+                }
+            }
+            let parent = connection.query_tree(window).ok()?.reply().ok()?.parent;
+            if parent == self.root {
+                let (pid, id) = client?;
+                let client = self.bounds(id, scale)?;
+                let frame = if id == window {
+                    client
+                } else {
+                    self.bounds(window, scale)?
+                };
+                return Some(Owner { pid, client, frame });
+            }
+            window = parent;
+        }
+        None
+    }
+
+    fn bounds(&self, window: u32, scale: i32) -> Option<Bounds> {
+        let origin = self
+            .connection
+            .translate_coordinates(window, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let size = self.connection.get_geometry(window).ok()?.reply().ok()?;
+        let logical = |n: i32| (scale > 0 && n % scale == 0).then(|| n / scale);
+        Some((
+            logical(origin.dst_x.into())?,
+            logical(origin.dst_y.into())?,
+            logical(size.width.into())?,
+            logical(size.height.into())?,
+        ))
     }
 
     pub fn execute(

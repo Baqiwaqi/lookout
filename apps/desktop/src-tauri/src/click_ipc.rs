@@ -1,5 +1,6 @@
 use crate::{
-    click_confirmation::{ClickConfirmation, ConfirmError, ProposalId},
+    atspi_text::{Destination, InsertError, Owner, plain_line},
+    click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
     conversation::Highlight,
     desktop_overlay::{self, Layout},
     live_screen::LiveScreen,
@@ -15,7 +16,21 @@ use tauri::{Manager, Window};
 
 const LIFETIME: Duration = Duration::from_secs(30);
 const STALE: &str = "Target changed or expired. Ask again.";
-const FAILED: &str = "Could not verify the click. Check the target.";
+const FAILED: &str = "Could not verify the action. Check the target.";
+const NO_FIELD: &str = "No accessible text field here. Ask again.";
+
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum InputAction {
+    Click,
+    Type,
+}
+
+enum Approved {
+    Click,
+    Type(Destination, String),
+}
 
 #[derive(Default)]
 pub struct Clicks(Arc<Mutex<Slot>>);
@@ -77,6 +92,17 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    fn field_owner(&self, scale: i32) -> Option<Owner> {
+        let proposal = self.confirmation.pending()?;
+        self.executor.owner(&proposal.control, scale)
+    }
+
+    fn unchanged(&self) -> bool {
+        self.confirmation.pending().is_some_and(|proposal| {
+            self.executor.control_at(proposal.point).as_ref() == Some(&proposal.control)
+        })
+    }
+
     pub(crate) fn prepare(
         layout: &Layout,
         capture: &DesktopCapture,
@@ -121,38 +147,81 @@ impl Review {
             })
     }
 
-    fn approve(&self, parent: &gtk::ApplicationWindow) -> Result<bool, &'static str> {
+    fn approve(
+        &self,
+        parent: &gtk::ApplicationWindow,
+        action: InputAction,
+    ) -> Result<Option<Approved>, &'static str> {
         let loader = PixbufLoader::with_type("png").map_err(|_| FAILED)?;
         loader
             .write(&glib::base64_decode(&self.preview))
             .map_err(|_| FAILED)?;
         loader.close().map_err(|_| FAILED)?;
         let pixels = loader.pixbuf().ok_or(FAILED)?;
+        let (title, help, button, destination) = match action {
+            InputAction::Click => (
+                "Click the marked spot once?",
+                "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
+                "Click once",
+                None,
+            ),
+            InputAction::Type => {
+                let owner = self
+                    .target
+                    .field_owner(parent.scale_factor())
+                    .ok_or(NO_FIELD)?;
+                let field = Destination::find(owner, self.target.position).ok_or(NO_FIELD)?;
+                if !self.target.unchanged() {
+                    return Err(STALE);
+                }
+                (
+                    "Type in the marked field?",
+                    "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
+                    "Type once",
+                    Some(field),
+                )
+            }
+        };
         let dialog = gtk::MessageDialog::new(
             Some(parent),
             gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
             gtk::MessageType::Question,
             gtk::ButtonsType::None,
-            "Click the marked spot once?",
+            title,
         );
-        dialog.format_secondary_text(Some("Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place."));
+        dialog.format_secondary_text(Some(help));
         let image = gtk::Image::from_pixbuf(Some(&pixels));
         dialog.content_area().pack_start(&image, false, false, 10);
         image.show();
         dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button("Click once", gtk::ResponseType::Accept);
+        let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
+        let input = destination.map(|field| {
+            let entry = gtk::Entry::new();
+            entry.set_placeholder_text(Some("Text to insert"));
+            entry.set_activates_default(false);
+            confirm.set_sensitive(false);
+            entry.connect_changed(move |entry| confirm.set_sensitive(plain_line(&entry.text())));
+            dialog.content_area().pack_start(&entry, false, false, 10);
+            entry.show();
+            entry.grab_focus();
+            (field, entry)
+        });
         dialog.set_default_response(gtk::ResponseType::Cancel);
         let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
+        let approved = accepted.then(|| match input {
+            Some((field, entry)) => Approved::Type(field, entry.text().to_string()),
+            None => Approved::Click,
+        });
         dialog.close();
         if let Some(display) = gdk::Display::default() {
             display.sync();
         }
-        Ok(accepted)
+        Ok(approved)
     }
 }
 
 #[tauri::command]
-pub fn review_click(window: Window, id: String) -> Result<bool, &'static str> {
+pub fn review_input(window: Window, id: String, action: InputAction) -> Result<bool, &'static str> {
     if !window.is_focused().unwrap_or(false) {
         return Err(STALE);
     }
@@ -171,12 +240,29 @@ pub fn review_click(window: Window, id: String) -> Result<bool, &'static str> {
     if !review.valid(&window, &parent) {
         return Err(STALE);
     }
-    if !review.approve(&parent)? {
+    let live = window.state::<LiveScreen>();
+    let Some(approved) = live.during_input(|| review.approve(&parent, action))? else {
         review.target.confirmation.cancel(review.target.id);
         return Ok(false);
-    }
-    if !review.valid(&window, &parent) || clicks.0.lock().unwrap().turn != Some(turn) {
+    };
+    let current = || review.valid(&window, &parent) && clicks.0.lock().unwrap().turn == Some(turn);
+    if !current() {
         return Err(STALE);
+    }
+    if let Approved::Type(field, text) = approved {
+        let owner = review
+            .target
+            .field_owner(parent.scale_factor())
+            .ok_or(STALE)?;
+        field
+            .insert(&owner, review.target.position, &text, || {
+                current() && review.target.unchanged()
+            })
+            .map_err(|error| match error {
+                InsertError::Changed => STALE,
+                InsertError::Unverified => "Could not verify typing. Check the field.",
+            })?;
+        return Ok(true);
     }
     let mut target = review.target;
     target
