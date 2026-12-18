@@ -1,4 +1,5 @@
 use super::*;
+use lookout::Point;
 use std::{fs, sync::Arc};
 use tokio::process::Command;
 
@@ -40,14 +41,20 @@ async fn fixture(
     after_image: &str,
     log: &std::path::Path,
 ) -> ActiveTurn {
-    ActiveTurn::start(
-        fake_server("disabled", events, after_image, log),
-        &[],
-        "Which file?",
-        screen,
-    )
-    .await
-    .unwrap()
+    Thread::open(fake_server("disabled", events, after_image, log), screen)
+        .await
+        .unwrap()
+        .start(
+            &[],
+            "Which file?",
+            if screen {
+                View::Available
+            } else {
+                View::Disabled
+            },
+        )
+        .await
+        .unwrap()
 }
 
 fn requests(log: &std::path::Path) -> Vec<Value> {
@@ -59,9 +66,15 @@ fn requests(log: &std::path::Path) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn returns_the_frame_only_to_the_requesting_turn_and_streams_its_answer() {
+async fn returns_the_frame_only_to_the_requesting_turn_without_streaming_json() {
     let log = tempfile::NamedTempFile::new().unwrap();
-    let turn = fixture(true, SCREEN, FINAL, log.path()).await;
+    let turn = fixture(
+        true,
+        SCREEN,
+        &final_answer(json!({"text":"Done","point":null})),
+        log.path(),
+    )
+    .await;
     let stream = Arc::new(Mutex::new(String::new()));
     let output = stream.clone();
     let codex = CodexTurn::new(move |chunk| output.lock().unwrap().push_str(chunk));
@@ -79,7 +92,7 @@ async fn returns_the_frame_only_to_the_requesting_turn_and_streams_its_answer() 
         .await
         .unwrap();
     assert!(matches!(answer, Decision::Answer(text) if text == "Done"));
-    assert_eq!(*stream.lock().unwrap(), "Done");
+    assert!(stream.lock().unwrap().is_empty());
     assert!(
         codex
             .decide(&[], "Again", View::Observed(&frame))
@@ -170,11 +183,7 @@ async fn refuses_a_second_screen_request_in_the_same_turn() {
 async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
     let log = tempfile::NamedTempFile::new().unwrap();
     let server = fake_server("connected", FINAL, FINAL, log.path());
-    assert!(
-        ActiveTurn::start(server, &[], "Which file?", true)
-            .await
-            .is_err()
-    );
+    assert!(Thread::open(server, true).await.is_err());
     let sent = requests(log.path());
     assert_eq!(
         sent[3]["params"]["config"]["mcp_servers"]["extra"],
@@ -183,61 +192,110 @@ async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
     assert!(sent.iter().all(|m| m["method"] != "turn/start"));
 }
 
-const POINT: &str = r#"{"method":"item/tool/call","id":"marker","params":{"threadId":"t","turnId":"u","tool":"point_on_screen","arguments":{"x":8,"y":2}}}"#;
+fn final_answer(value: Value) -> String {
+    FINAL.replace(
+        r#""text":"Done""#,
+        &format!(r#""text":{}"#, json!(value.to_string())),
+    )
+}
 
 #[tokio::test]
-async fn marks_one_target_on_the_observed_frame_only() {
+async fn text_only_turns_stream_plain_answers() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = fixture(false, FINAL, "", log.path()).await;
+    let stream = Arc::new(Mutex::new(String::new()));
+    let output = stream.clone();
+    let codex = CodexTurn::new(move |chunk| output.lock().unwrap().push_str(chunk));
+    let reply = codex.listen(turn, View::Disabled).await.unwrap();
+    assert!(matches!(reply, Decision::Answer(text) if text == "Done"));
+    assert_eq!(*stream.lock().unwrap(), "Done");
+    assert!(
+        requests(log.path())[5]["params"]
+            .get("outputSchema")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn direct_screen_turn_uses_one_request_for_image_point_and_answer() {
     let frame = Frame {
         width: 9,
         height: 3,
-        png: vec![1],
+        png: vec![1, 2, 3],
     };
     let log = tempfile::NamedTempFile::new().unwrap();
-    let turn = fixture(true, SCREEN, &format!("{POINT}\n{FINAL}"), log.path()).await;
-    let codex = CodexTurn::new(|_| {});
+    let events = final_answer(json!({"point":{"x":8,"y":2},"text":"Done"}));
+    let thread = Thread::open(fake_server("disabled", &events, "", log.path()), false)
+        .await
+        .unwrap();
+    let codex = CodexTurn {
+        pending: Mutex::new(Some(Pending::Direct(Some(thread)))),
+        ..CodexTurn::new(|_| panic!("Unexpected JSON delta"))
+    };
     assert!(matches!(
-        codex.listen(turn, View::Available).await.unwrap(),
+        codex.decide(&[], "Where?", View::Available).await.unwrap(),
         Decision::Observe
     ));
+    let preparation = requests(log.path());
+    assert_eq!(preparation.len(), 5);
+    assert_eq!(preparation[3]["method"], "thread/start");
+    assert_eq!(preparation[4]["method"], "mcpServerStatus/list");
+    assert!(preparation[3]["params"].get("input").is_none());
     let reply = codex
         .decide(&[], "Where?", View::Observed(&frame))
         .await
         .unwrap();
     assert!(matches!(reply, Decision::Point(Point { x: 8, y: 2 }, text) if text == "Done"));
     let sent = requests(log.path());
-    assert_eq!(
-        sent[3]["params"]["dynamicTools"][1]["name"],
-        "point_on_screen"
+    assert!(
+        codex
+            .decide(&[], "Again?", View::Observed(&frame))
+            .await
+            .is_err()
     );
+    assert_eq!(sent.len(), 6);
+    assert!(sent[3]["params"].get("dynamicTools").is_none());
+    assert_eq!(sent[5]["method"], "turn/start");
+    let params = &sent[5]["params"];
+    assert_eq!(params["outputSchema"], screen::schema());
+    assert_eq!(params["input"][2]["url"], "data:image/png;base64,AQID");
 }
 
-#[tokio::test]
-async fn rejects_early_invalid_and_repeated_markers() {
+#[test]
+fn rejects_unobserved_invalid_or_duplicate_markers() {
     let frame = Frame {
         width: 9,
         height: 3,
         png: vec![1],
     };
-    for (view, events) in [
-        (View::Disabled, POINT.to_owned()),
-        (View::Available, POINT.to_owned()),
-        (
-            View::Observed(&frame),
-            POINT.replace(r#""x":8"#, r#""x":9"#),
-        ),
-        (
-            View::Observed(&frame),
-            POINT.replace(r#""y":2"#, r#""y":-1"#),
-        ),
-        (
-            View::Observed(&frame),
-            POINT.replace(r#""y":2"#, r#""y":2,"click":true"#),
-        ),
-        (View::Observed(&frame), format!("{POINT}\n{POINT}")),
+    let valid = r#"{"point":{"x":8,"y":2},"text":"Here"}"#;
+    assert!(screen::parse(valid, View::Available).is_err());
+    for bad in [
+        valid.replace("8", "9"),
+        valid.replace("2", "-1"),
+        valid.replace("2", r#"2,"click":true"#),
+        valid.replace(r#""point":"#, r#""point":null,"point":"#),
+        valid.replace("2", "3"),
     ] {
-        let log = tempfile::NamedTempFile::new().unwrap();
-        let turn = fixture(true, &format!("{events}\n{FINAL}"), FINAL, log.path()).await;
-        let codex = CodexTurn::new(|_| {});
-        assert!(codex.listen(turn, view).await.is_err());
+        assert!(screen::parse(&bad, View::Observed(&frame)).is_err());
     }
+}
+
+#[tokio::test]
+async fn screen_turn_must_complete_before_showing_the_ring() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let frame = Frame {
+        width: 9,
+        height: 3,
+        png: vec![1],
+    };
+    let events = final_answer(json!({"point":{"x":8,"y":2},"text":"Here"}))
+        .replace(r#""status":"completed""#, r#""status":"failed""#);
+    let turn = fixture(true, &events, "", log.path()).await;
+    assert!(
+        CodexTurn::new(|_| panic!())
+            .listen(turn, View::Observed(&frame))
+            .await
+            .is_err()
+    );
 }

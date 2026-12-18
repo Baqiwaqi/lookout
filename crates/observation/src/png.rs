@@ -1,6 +1,9 @@
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageFormat, ImageReader, Rgba};
+use image::{
+    DynamicImage, ImageEncoder, ImageFormat, ImageReader, Rgb, RgbImage, Rgba,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
 use lookout::{Frame, Point};
 use std::{io::Cursor, path::Path};
 
@@ -20,6 +23,10 @@ pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
     reader.limits(limits);
     let image = reader.decode()?;
     let size = (image.width(), image.height());
+    Ok((encode(image)?, size))
+}
+
+pub(super) fn encode(image: DynamicImage) -> Result<Frame> {
     let image = if image.width() > 1920 || image.height() > 1080 {
         image.thumbnail(1920, 1080)
     } else {
@@ -27,17 +34,44 @@ pub(super) fn load_with_size(path: &Path) -> Result<(Frame, (u32, u32))> {
     };
     let mut png = Cursor::new(Vec::new());
     image.write_to(&mut png, ImageFormat::Png)?;
-    Ok((
-        Frame {
-            png: png.into_inner(),
-            width: image.width(),
-            height: image.height(),
-        },
-        size,
-    ))
+    Ok(Frame {
+        png: png.into_inner(),
+        width: image.width(),
+        height: image.height(),
+    })
 }
 
-fn draw_ring(image: &mut image::RgbaImage, point: &Point) {
+pub(super) fn encode_rgb(image: RgbImage) -> Result<(Frame, RgbImage)> {
+    let image = if image.width() > 1920 || image.height() > 1080 {
+        DynamicImage::ImageRgb8(image)
+            .thumbnail(1920, 1080)
+            .into_rgb8()
+    } else {
+        image
+    };
+    let png = encode_fast_rgb(&image)?;
+    let frame = Frame {
+        png,
+        width: image.width(),
+        height: image.height(),
+    };
+    Ok((frame, image))
+}
+
+fn encode_fast_rgb(image: &RgbImage) -> Result<Vec<u8>> {
+    let mut png = Vec::new();
+    let encoder =
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive);
+    encoder.write_image(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(png)
+}
+
+fn draw_ring_rgba(image: &mut image::RgbaImage, point: &Point) {
     for (x, y, pixel) in image.enumerate_pixels_mut() {
         let d = x.abs_diff(point.x).pow(2) + y.abs_diff(point.y).pow(2);
         if (100..=256).contains(&d) {
@@ -50,38 +84,56 @@ fn draw_ring(image: &mut image::RgbaImage, point: &Point) {
     }
 }
 
-pub fn marked_preview(frame: Frame, point: &Point) -> Result<String> {
-    let image = image::load_from_memory(&frame.png)?;
+fn draw_ring_rgb(image: &mut RgbImage, point: &Point) {
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let d = x.abs_diff(point.x).pow(2) + y.abs_diff(point.y).pow(2);
+        if (100..=256).contains(&d) {
+            *pixel = if (121..=225).contains(&d) {
+                Rgb([255, 32, 64])
+            } else {
+                Rgb([255, 255, 255])
+            };
+        }
+    }
+}
+
+pub(super) fn marked_preview_rgb(image: &RgbImage, point: &Point) -> Result<String> {
+    let frame_width = image.width();
+    let frame_height = image.height();
     ensure!(
-        image.width() == frame.width
-            && image.height() == frame.height
-            && point.x < frame.width
-            && point.y < frame.height,
+        point.x < frame_width && point.y < frame_height,
         "Marker does not match the screenshot"
     );
-    let width = frame.width.min(560);
-    let height = frame.height.min(112);
-    let x = point.x.saturating_sub(width / 2).min(frame.width - width);
+    let width = frame_width.min(560);
+    let height = frame_height.min(112);
+    let x = point.x.saturating_sub(width / 2).min(frame_width - width);
     let y = point
         .y
         .saturating_sub(height / 2)
-        .min(frame.height - height);
-    let mut crop = image.crop_imm(x, y, width, height).into_rgba8();
-    draw_ring(
+        .min(frame_height - height);
+    let mut crop = image::imageops::crop_imm(image, x, y, width, height).to_image();
+    draw_ring_rgb(
         &mut crop,
         &Point {
             x: point.x - x,
             y: point.y - y,
         },
     );
-    let mut png = Cursor::new(Vec::new());
-    crop.write_to(&mut png, ImageFormat::Png)?;
-    Ok(STANDARD.encode(png.into_inner()))
+    Ok(STANDARD.encode(encode_fast_rgb(&crop)?))
+}
+
+pub fn marked_preview(frame: Frame, point: &Point) -> Result<String> {
+    let image = image::load_from_memory(&frame.png)?.into_rgb8();
+    ensure!(
+        image.width() == frame.width && image.height() == frame.height,
+        "Marker does not match the screenshot"
+    );
+    marked_preview_rgb(&image, point)
 }
 
 pub fn mark(frame: Frame, point: &Point, path: &Path) -> Result<()> {
     let mut image = image::load_from_memory(&frame.png)?.into_rgba8();
-    draw_ring(&mut image, point);
+    draw_ring_rgba(&mut image, point);
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)

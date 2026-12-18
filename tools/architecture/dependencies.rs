@@ -39,6 +39,7 @@ const PACKAGES: &[PackageRules] = &[
             "image",
             "tempfile",
             "tokio",
+            "x11rb",
         ],
         build_dependencies: &[],
         dev_dependencies: &[],

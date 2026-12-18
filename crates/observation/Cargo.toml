@@ -12,4 +12,5 @@ anyhow.workspace = true
 base64 = "0.22"
 image.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["process", "time"] }
+tokio = { workspace = true, features = ["process", "rt", "time"] }
+x11rb = "0.13.2"

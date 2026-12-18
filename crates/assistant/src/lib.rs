@@ -7,6 +7,7 @@ pub use turn::{TurnEvent, ask};
 use anyhow::Result;
 use std::future::Future;
 
+#[derive(Debug, PartialEq)]
 pub struct Frame {
     pub png: Vec<u8>,
     pub width: u32,

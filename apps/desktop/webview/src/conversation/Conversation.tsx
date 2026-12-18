@@ -8,6 +8,7 @@ const errors: Record<AskErrorCode, string> = {
   busy: "Wait for the current answer.",
   model_not_configured: "Set LOOKOUT_AGENT=codex or LOOKOUT_MODEL.",
   codex_failed: "Check Codex and run codex login if needed.",
+  live_unavailable: "Live screen is unavailable. Try sharing again.",
   capture_failed: "Capture failed. Check gnome-screenshot.",
   request_failed: "Lookout could not get a valid reply.",
 };
@@ -20,6 +21,9 @@ export type Answer = {
 };
 
 type Props = {
+  readonly direct: boolean;
+  readonly liveId: number | null;
+  readonly liveError: string;
   readonly expanded: boolean;
   readonly onDelta: (delta: string | null) => void;
   readonly onAnswer: (answer: Answer) => void;
@@ -45,7 +49,7 @@ function useDraft(pending: boolean) {
   return { question, draft, setDraft, voice, edit, error: voice.error || error, setError };
 }
 
-function useQuestion({ onAnswer, onDelta }: Props) {
+function useQuestion({ onAnswer, onDelta, liveId }: Props) {
   const active = React.useRef<ReturnType<typeof ask> | null>(null);
   const [pending, setPending] = React.useState(false);
   const field = useDraft(pending);
@@ -57,7 +61,7 @@ function useQuestion({ onAnswer, onDelta }: Props) {
     setError("");
     voice.clearError();
     setPending(true);
-    const stop = ask({ question: draft }, screen, (result) => {
+    const stop = ask({ question: draft }, screen, liveId, (result) => {
       if (active.current !== stop) return;
       if (result.kind === "delta") {
         onDelta(result.text);
@@ -93,7 +97,7 @@ type Question = Readonly<
   Pick<ReturnType<typeof useQuestion>, "pending" | "disabled" | "send" | "cancel">
 > & { readonly voice: Readonly<ReturnType<typeof usePushToTalk>> };
 
-function Controls({ turn }: { readonly turn: Question }) {
+function Controls({ turn, live }: { readonly turn: Question; readonly live: boolean }) {
   if (turn.pending)
     return (
       <button type="button" className="send" aria-label="Stop" title="Stop" onClick={turn.cancel}>
@@ -107,15 +111,21 @@ function Controls({ turn }: { readonly turn: Question }) {
       <button
         type="button"
         disabled={turn.disabled}
-        aria-label="Ask with screen"
-        title="Ask with screen · Confirm before sharing"
+        aria-label={live ? "Send text only" : "Ask with screen"}
+        title={live ? "Send text only · Ctrl+Enter" : "Ask with screen · Confirm before sharing"}
         onClick={() => {
-          turn.send(true);
+          turn.send(!live);
         }}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="2" y="4" width="20" height="14" rx="2" />
-          <path d="M12 18v3m-4 0h8" />
+          {live ? (
+            <path d="M5 8h14M5 12h10M5 16h7" />
+          ) : (
+            <>
+              <rect x="2" y="4" width="20" height="14" rx="2" />
+              <path d="M12 18v3m-4 0h8" />
+            </>
+          )}
         </svg>
       </button>
       <Microphone voice={turn.voice} />
@@ -124,9 +134,9 @@ function Controls({ turn }: { readonly turn: Question }) {
         type="button"
         disabled={turn.disabled}
         aria-label="Send"
-        title="Send text only"
+        title={live ? "Ask with Live screen" : "Send text only"}
         onClick={() => {
-          turn.send(false);
+          turn.send(live);
         }}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -137,14 +147,14 @@ function Controls({ turn }: { readonly turn: Question }) {
   );
 }
 
-type Key = Readonly<Pick<React.KeyboardEvent, "key" | "shiftKey" | "repeat" | "preventDefault">> & {
+type Key = Readonly<
+  Pick<React.KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "repeat" | "preventDefault">
+> & {
   readonly nativeEvent: Readonly<Pick<KeyboardEvent, "isComposing">>;
 };
 
-export function Conversation(props: Props) {
-  const turn = useQuestion(props);
-  const { question, pending } = turn;
-  const escapeAction = React.useEffectEvent(pending ? turn.cancel : dismissOverlay);
+function useEscape(action: () => void) {
+  const escapeAction = React.useEffectEvent(action);
   React.useEffect(() => {
     function escape(event: Readonly<Pick<KeyboardEvent, "key">>) {
       if (event.key !== "Escape") return;
@@ -155,24 +165,41 @@ export function Conversation(props: Props) {
       window.removeEventListener("keydown", escape);
     };
   }, []);
+}
 
+function screenHint(direct: boolean) {
+  return direct
+    ? "Enter sends screen · Ctrl+Enter text only"
+    : "Enter with screen · Ctrl+Enter text only";
+}
+
+export function Conversation(props: Props) {
+  const turn = useQuestion(props);
+  const { question, pending } = turn;
+  const error = turn.error || props.liveError;
+  const live = props.liveId !== null;
+  useEscape(pending ? turn.cancel : dismissOverlay);
   React.useLayoutEffect(() => {
     if (!pending) question.current?.focus();
   }, [pending, question]);
+  React.useLayoutEffect(() => {
+    if (live) question.current?.focus();
+  }, [live, question]);
 
   function keyDown(event: Key) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (!event.repeat) turn.send(false);
+      if (!event.repeat) turn.send(live && !event.ctrlKey);
     }
   }
 
   return (
     <div className="composer">
       <div className="draft">
-        {turn.error && <p role="alert">{turn.error}</p>}
+        {error && <p role="alert">{error}</p>}
         <output>
           {pending && "Asking… Esc to stop"}
+          {live && !pending && !error && turn.voice.status === "idle" && screenHint(props.direct)}
           {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
           {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}
         </output>
@@ -187,7 +214,7 @@ export function Conversation(props: Props) {
           onKeyDown={keyDown}
         />
       </div>
-      <Controls turn={turn} />
+      <Controls turn={turn} live={live} />
     </div>
   );
 }

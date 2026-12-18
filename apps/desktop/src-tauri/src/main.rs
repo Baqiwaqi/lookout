@@ -1,5 +1,6 @@
 use lookout_desktop::{
-    conversation::Conversation, conversation_ipc, dictation_ipc, speech::Dictation, speech_ipc,
+    conversation::Conversation, conversation_ipc, dictation_ipc, live_screen::LiveScreen,
+    live_screen_ipc, speech::Dictation, speech_ipc,
 };
 use tauri::{Manager, WindowEvent};
 
@@ -17,12 +18,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
         .manage(Conversation::default())
+        .manage(<LiveScreen>::default())
+        .on_page_load(|webview, _| {
+            webview.state::<LiveScreen>().stop(None);
+        })
         .manage(conversation_ipc::Agent::configured())
         .on_window_event(|window, event| {
             if matches!(
                 event,
                 WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
             ) {
+                window.state::<LiveScreen>().stop(None);
                 window.state::<Conversation>().cancel(None);
             }
             if matches!(
@@ -38,6 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             conversation_ipc::agent_name,
             conversation_ipc::ask,
             conversation_ipc::ask_with_screen,
+            conversation_ipc::ask_live,
+            live_screen_ipc::start_live,
+            live_screen_ipc::stop_live,
             conversation_ipc::stop,
             conversation_ipc::dismiss_overlay,
             speech_ipc::speech_settings,
