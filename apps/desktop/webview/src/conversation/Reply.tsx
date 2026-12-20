@@ -13,6 +13,8 @@ const actions: Record<InputAction, { label: string; title: string; done: string 
   },
 };
 
+const confirming = "Confirm in dialog…";
+
 export function useReview(clickId: string | null) {
   const [statuses, setStatuses] = React.useState<Readonly<Record<string, string>>>({});
   React.useEffect(() => {
@@ -30,7 +32,7 @@ export function useReview(clickId: string | null) {
     setStatuses((current) => ({ ...current, [id]: text }));
   }
   function start(id: string, action: InputAction) {
-    update(id, "Confirm in dialog…");
+    update(id, confirming);
     reviewInput(id, action)
       .then((done) => {
         update(id, done ? actions[action].done : "Cancelled");
@@ -42,7 +44,11 @@ export function useReview(clickId: string | null) {
   function message(id: string) {
     return statuses[id] ?? "";
   }
-  return { message, start };
+  function waiting(id: string) {
+    const status = message(id);
+    return status === "" || status === confirming;
+  }
+  return { message, start, waiting };
 }
 
 export type Review = Readonly<ReturnType<typeof useReview>>;
@@ -82,17 +88,39 @@ function stepCount(count: number) {
   return `${count} ${count === 1 ? "step" : "steps"}`;
 }
 
+function after(word: string, count: number) {
+  return count > 0 ? `${word} after ${stepCount(count)}.` : `${word}.`;
+}
+
 const endings: Record<Ending, (count: number) => string> = {
-  answered: (count) => (count > 0 ? `Done after ${stepCount(count)}.` : ""),
-  stuck: (count) => (count > 0 ? `Stuck after ${stepCount(count)}.` : "Stuck."),
+  answered: (count) => after("Done", count),
+  stuck: (count) => after("Stuck", count),
   declined: () => "Stopped. The step was not confirmed.",
   budget: () => "Stopped after 25 steps. Ask again to continue.",
   failures: () => "Stopped. Three steps in a row could not be completed.",
   needs_live: (count) =>
-    `Stopped after ${stepCount(count)}. Turn on Live screen and ask again to continue.`,
+    `${after("Stopped", count)} Turn on Live screen and ask again to continue.`,
   live_ended: () => "Stopped. Live screen ended.",
-  stopped: (count) => `Stopped after ${stepCount(count)}.`,
+  stopped: (count) => after("Stopped", count),
 };
+
+function endingText(answer: Answer) {
+  if (answer.ending === null) return "";
+  if (answer.ending === "answered" && answer.steps.length === 0) return "";
+  return endings[answer.ending](answer.completed);
+}
+
+type Child = {
+  readonly parentElement: {
+    readonly scrollHeight: number;
+    readonly scrollTo: (left: number, top: number) => void;
+  } | null;
+};
+
+function toBottom(node: Child | null) {
+  const box = node?.parentElement;
+  box?.scrollTo(0, box.scrollHeight);
+}
 
 function stepResult(step: TaskStep, review: Review) {
   if (step.clickId === null) return "Not available. It needs a visible target on X11.";
@@ -101,37 +129,59 @@ function stepResult(step: TaskStep, review: Review) {
 
 function Steps({
   steps,
-  running,
   review,
 }: {
   readonly steps: readonly TaskStep[];
-  readonly running: boolean;
   readonly review: Review;
 }) {
-  const current = running ? steps.at(-1) : undefined;
-  const done = current ? steps.slice(0, -1) : steps;
+  if (steps.length === 0) return null;
   return (
-    <>
-      {done.length > 0 && (
-        <ol className="task-steps">
-          {done.map((step) => {
-            const result = stepResult(step, review);
-            return (
-              <li key={step.number}>
-                Step {step.number}: {step.text}
-                {result && ` · ${result}`}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      {current && (
-        <p className="task-step">
-          Step {current.number}: {current.text}
-          {current.clickId === null && ` · ${stepResult(current, review)}`}
-        </p>
-      )}
-    </>
+    <ol className="task-steps">
+      {steps.map((step) => {
+        const result = stepResult(step, review);
+        return (
+          <li key={step.number}>
+            Step {step.number}: {step.text}
+            {result && ` · ${result}`}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+type Loaded = { readonly currentTarget: Child };
+
+function Buttons({ answer, review }: { readonly answer: Answer; readonly review: Review }) {
+  if (answer.marker === null || answer.clickId === null) return null;
+  return <InputActions id={answer.clickId} proposal={answer.proposal} review={review} />;
+}
+
+function Latest({
+  answer,
+  current,
+  review,
+}: {
+  readonly answer: Answer;
+  readonly current: TaskStep | undefined;
+  readonly review: Review;
+}) {
+  const task = answer.steps.length > 0;
+  const ended = endingText(answer);
+  if (current)
+    return (
+      <p key={current.number} className="task-step" ref={toBottom}>
+        <Buttons answer={answer} review={review} />
+        Step {current.number}: {current.text}
+        {current.clickId === null && ` · ${stepResult(current, review)}`}
+      </p>
+    );
+  if (!ended) return null;
+  return (
+    <p className="task-ending" ref={task ? toBottom : undefined}>
+      {task && <Buttons answer={answer} review={review} />}
+      {ended}
+    </p>
   );
 }
 
@@ -146,7 +196,8 @@ export function Reply({
   readonly answer: Answer;
   readonly dismiss: () => void;
 }) {
-  const ended = answer.ending === null ? "" : endings[answer.ending](answer.steps.length);
+  const task = answer.steps.length > 0;
+  const current = answer.ending === null ? answer.steps.at(-1) : undefined;
   return (
     <output className="answer">
       {answer.marker !== null && answer.ending !== null && (
@@ -154,23 +205,28 @@ export function Reply({
           Hide preview
         </button>
       )}
-      {answer.marker !== null && answer.clickId !== null && (
-        <InputActions id={answer.clickId} proposal={answer.proposal} review={review} />
-      )}
+      {!task && <Buttons answer={answer} review={review} />}
       <span>
         {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
         {answer.question}
       </span>
-      <Steps steps={answer.steps} running={answer.ending === null} review={review} />
+      <Steps steps={current ? answer.steps.slice(0, -1) : answer.steps} review={review} />
       {answer.marker !== null && (
         <img
           className="marker"
           src={`data:image/png;base64,${answer.marker}`}
           alt="The red ring marks the suggested location on the shared screenshot."
           draggable={false}
+          onLoad={
+            task
+              ? ({ currentTarget }: Loaded) => {
+                  toBottom(currentTarget);
+                }
+              : undefined
+          }
         />
       )}
-      {ended && <p className="task-ending">{ended}</p>}
+      <Latest answer={answer} current={current} review={review} />
       {answer.text}
     </output>
   );

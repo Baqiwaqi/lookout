@@ -8,7 +8,7 @@ use lookout::{Frame, Input, Point, Proposal, Screen, StepOutcome};
 use lookout_observation::DesktopCapture;
 use std::{
     future::pending,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{Manager, UserAttentionType, Window, ipc::Channel};
@@ -37,6 +37,7 @@ pub(crate) struct DesktopScreen {
     pub source: Option<Arc<DesktopCapture>>,
     pub revoked: Option<watch::Receiver<()>>,
     pub steps: u32,
+    pub exclude: Arc<Mutex<Option<[f64; 4]>>>,
 }
 
 struct Abandon {
@@ -95,6 +96,22 @@ impl DesktopScreen {
                 .offer(self.outcome.id(), target, preview, input, report)
         });
         (marker, click_id)
+    }
+
+    async fn window_bounds(&self) -> Option<[f64; 4]> {
+        let layout = self.layout.clone()?;
+        let host = self.window.clone();
+        let (send, receive) = oneshot::channel();
+        self.window
+            .run_on_main_thread(move || {
+                let bounds = host
+                    .gtk_window()
+                    .ok()
+                    .and_then(|parent| layout.window_bounds(&parent));
+                let _ = send.send(bounds);
+            })
+            .ok()?;
+        receive.await.ok().flatten()
     }
 
     fn live_ended(&self) -> bool {
@@ -166,6 +183,10 @@ impl Screen for DesktopScreen {
                     .state::<LiveScreen>()
                     .next_frame(id, Instant::now(), self.local);
             if let Some(frame) = frame {
+                if self.local {
+                    let bounds = self.window_bounds().await;
+                    *self.exclude.lock().unwrap() = bounds;
+                }
                 self.source = Some(Arc::new(DesktopCapture::live(frame)));
                 let _ = self.outcome.send(AskOutcome::Working {
                     step: self.steps + 1,

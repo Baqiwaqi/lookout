@@ -15,7 +15,7 @@ export function ask(
       ? invoke<void>("ask_live", { request, outcome, id: liveId })
       : invoke<void>(screen ? "ask_with_screen" : "ask", { request, outcome });
   started.catch(() => {
-    receive({ kind: "error", code: "request_failed" });
+    receive({ kind: "error", code: "request_failed", steps: 0 });
   });
   return () => started.then(() => invoke<void>("stop", { id: outcome.id }));
 }

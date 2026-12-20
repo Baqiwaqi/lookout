@@ -55,6 +55,27 @@ enum Approved {
     KeyboardEnter,
 }
 
+enum Text {
+    Proposed(String),
+    Entered(gtk::Entry),
+}
+
+impl Text {
+    fn value(self) -> String {
+        match self {
+            Self::Proposed(value) => value,
+            Self::Entered(entry) => entry.text().to_string(),
+        }
+    }
+}
+
+fn proposed_text(proposal: Option<&Input>) -> Option<&str> {
+    match proposal {
+        Some(Input::Type(value)) => Some(value),
+        Some(Input::Click | Input::Enter) | None => None,
+    }
+}
+
 enum Spot {
     Click,
     Field(Destination),
@@ -306,7 +327,19 @@ impl Review {
         image.show();
         let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
-        let entry = (action == InputAction::Type).then(|| {
+        let text = (action == InputAction::Type).then(|| {
+            if let Some(value) = proposed_text(self.proposal.as_ref()) {
+                let label = gtk::Label::new(Some(value));
+                label.set_line_wrap(true);
+                label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+                label.set_selectable(true);
+                label.set_xalign(0.0);
+                confirm.set_sensitive(plain_line(value));
+                dialog.content_area().pack_start(&label, false, false, 10);
+                label.show();
+                cancel.grab_focus();
+                return Text::Proposed(value.to_owned());
+            }
             let entry = gtk::Entry::new();
             entry.set_placeholder_text(Some("Text to insert"));
             entry.set_activates_default(false);
@@ -314,20 +347,15 @@ impl Review {
             entry.connect_changed(move |entry| confirm.set_sensitive(plain_line(&entry.text())));
             dialog.content_area().pack_start(&entry, false, false, 10);
             entry.show();
-            if let Some(Input::Type(value)) = &self.proposal {
-                entry.set_text(value);
-                cancel.grab_focus();
-            } else {
-                entry.grab_focus();
-            }
-            entry
+            entry.grab_focus();
+            Text::Entered(entry)
         });
         dialog.set_default_response(gtk::ResponseType::Cancel);
         let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
-        let approved = accepted.then(|| match (spot, entry) {
-            (Spot::Field(field), Some(entry)) => Approved::Type(field, entry.text().to_string()),
+        let approved = accepted.then(|| match (spot, text.map(Text::value)) {
+            (Spot::Field(field), Some(text)) => Approved::Type(field, text),
             (Spot::Field(field), None) => Approved::Enter(field),
-            (Spot::Keyboard, Some(entry)) => Approved::KeyboardType(entry.text().to_string()),
+            (Spot::Keyboard, Some(text)) => Approved::KeyboardType(text),
             (Spot::Keyboard, None) => Approved::KeyboardEnter,
             (Spot::Click, _) => Approved::Click,
         });
@@ -485,6 +513,14 @@ fn run_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_proposed_type_step_fixes_the_text() {
+        assert_eq!(proposed_text(Some(&Input::Type("Tim".into()))), Some("Tim"));
+        assert_eq!(proposed_text(Some(&Input::Click)), None);
+        assert_eq!(proposed_text(Some(&Input::Enter)), None);
+        assert_eq!(proposed_text(None), None);
+    }
 
     #[test]
     fn each_review_result_maps_to_the_checked_step_outcome() {

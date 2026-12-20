@@ -30,10 +30,9 @@ export type Answer = {
   readonly clickId: string | null;
   readonly proposal: InputAction | null;
   readonly steps: readonly TaskStep[];
+  readonly completed: number;
   readonly ending: Ending | null;
 };
-
-type Phase = { readonly kind: "working" | "review"; readonly step: number };
 
 type Props = {
   readonly local: boolean;
@@ -43,10 +42,11 @@ type Props = {
   readonly liveId: number | null;
   readonly liveError: string;
   readonly expanded: boolean;
+  readonly reviewing: boolean;
   readonly onDelta: (delta: string | null) => void;
   readonly dismiss: () => void;
   readonly onAnswer: (answer: Answer) => void;
-  readonly onEnded: (ending: Ending) => void;
+  readonly onEnded: (ending: Ending, completed: number) => void;
 };
 
 function useDraft(pending: boolean) {
@@ -71,19 +71,16 @@ function useDraft(pending: boolean) {
 
 type Task = Readonly<Pick<Props, "onAnswer" | "onEnded">> & {
   readonly question: string;
-  readonly setPhase: (phase: Phase | null) => void;
+  readonly setPhase: (step: number | null) => void;
 };
 
 function follow({ question, onAnswer, onEnded, setPhase }: Task) {
   let steps: readonly TaskStep[] = [];
   return (result: Readonly<AskOutcome>) => {
-    if (result.kind === "working") {
-      setPhase({ kind: "working", step: result.step });
-      return true;
-    }
+    if (result.kind === "working") setPhase(result.step);
     if (result.kind === "step") {
       steps = [...steps, { number: result.number, text: result.text, clickId: result.click_id }];
-      setPhase({ kind: "review", step: result.number });
+      setPhase(result.number);
       onAnswer({
         question,
         text: "",
@@ -92,13 +89,14 @@ function follow({ question, onAnswer, onEnded, setPhase }: Task) {
         clickId: result.click_id,
         proposal: result.proposal,
         steps,
+        completed: 0,
         ending: null,
       });
-      return true;
     }
+    if (result.kind === "working" || result.kind === "step") return true;
     setPhase(null);
     if (result.kind !== "answer") {
-      if (steps.length > 0) onEnded("stopped");
+      if (steps.length > 0) onEnded("stopped", result.kind === "delta" ? 0 : result.steps);
     } else if (result.ending === "answered" || result.ending === "stuck") {
       onAnswer({
         question,
@@ -108,10 +106,11 @@ function follow({ question, onAnswer, onEnded, setPhase }: Task) {
         clickId: result.click_id,
         proposal: null,
         steps,
+        completed: result.steps,
         ending: result.ending,
       });
     } else {
-      onEnded(result.ending);
+      onEnded(result.ending, result.steps);
     }
     return false;
   };
@@ -119,7 +118,7 @@ function follow({ question, onAnswer, onEnded, setPhase }: Task) {
 
 function useQuestion({ onAnswer, onEnded, onDelta, liveId, local, pending, setPending }: Props) {
   const active = React.useRef<ReturnType<typeof ask> | null>(null);
-  const [phase, setPhase] = React.useState<Phase | null>(null);
+  const [phase, setPhase] = React.useState<number | null>(null);
   const field = useDraft(pending);
   const { draft, voice, setDraft, setError } = field;
   const disabled = !draft.trim() || voice.status !== "idle" || pending;
@@ -234,11 +233,11 @@ function useEscape(action: () => void) {
   }, []);
 }
 
-function progress(phase: Phase | null, local: boolean) {
-  if (phase === null) return local ? "Finding locally… Esc to stop" : "Asking… Esc to stop";
-  return phase.kind === "working"
-    ? `Step ${phase.step} of up to 25… Esc to stop`
-    : `Step ${phase.step} · Review it above · Esc to stop`;
+function progress(step: number | null, local: boolean, reviewing: boolean) {
+  if (step === null) return local ? "Finding locally… Esc to stop" : "Asking… Esc to stop";
+  return reviewing
+    ? `Step ${step} · Review it above · Esc to stop`
+    : `Step ${step} of up to 25… Esc to stop`;
 }
 
 function screenHint(props: Props) {
@@ -278,7 +277,7 @@ export function Conversation(props: Props) {
       <div className="draft">
         {error && <p role="alert">{error}</p>}
         <output>
-          {pending && progress(turn.phase, props.local)}
+          {pending && progress(turn.phase, props.local, props.reviewing)}
           {!pending && !error && turn.voice.status === "idle" && screenHint(props)}
           {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
           {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}

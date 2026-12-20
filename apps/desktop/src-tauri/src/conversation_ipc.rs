@@ -6,7 +6,7 @@ use crate::{
     screen_consent,
     screen_ipc::{DesktopScreen, Highlight},
 };
-use lookout::{Ending, Point, Reply};
+use lookout::{Ending, Point, Reply, Step, StepOutcome};
 use lookout_inference::{Chat, CodexTurn, LocalVision};
 use lookout_observation::DesktopCapture;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use std::{
     env,
     future::pending,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -54,9 +54,12 @@ pub enum AskOutcome {
         steps: u32,
         ending: TaskEnding,
     },
-    Cancelled,
+    Cancelled {
+        steps: u32,
+    },
     Error {
         code: AskErrorCode,
+        steps: u32,
     },
 }
 
@@ -99,6 +102,14 @@ fn task_ending(ending: Ending, live: bool, live_ended: bool) -> Option<TaskEndin
         Ending::Stopped if live_ended => TaskEnding::LiveEnded,
         Ending::Stopped | Ending::Failed => return None,
     })
+}
+
+fn carried_out(steps: &[Step]) -> u32 {
+    let executed = steps
+        .iter()
+        .filter(|step| step.outcome == StepOutcome::Executed)
+        .count();
+    u32::try_from(executed).unwrap_or(u32::MAX)
 }
 
 fn error_code(capturing: bool, local: bool, codex: bool) -> AskErrorCode {
@@ -233,7 +244,7 @@ fn start(
     local: bool,
 ) {
     let fail = |code| {
-        let _ = outcome.send(AskOutcome::Error { code });
+        let _ = outcome.send(AskOutcome::Error { code, steps: 0 });
     };
     if request.question.trim().is_empty() {
         return fail(AskErrorCode::EmptyQuestion);
@@ -272,9 +283,11 @@ fn start(
         }
     };
     let layout = source.as_ref().and_then(|_| Layout::current());
-    let exclude = layout
-        .as_ref()
-        .and_then(|l| l.window_bounds(&window.gtk_window().ok()?));
+    let exclude = Arc::new(Mutex::new(
+        layout
+            .as_ref()
+            .and_then(|l| l.window_bounds(&window.gtk_window().ok()?)),
+    ));
     let id = outcome.id();
     let ended = revoked.clone();
     let mut screen = DesktopScreen {
@@ -286,6 +299,7 @@ fn start(
         source: source.map(Arc::new),
         revoked,
         steps: 0,
+        exclude: exclude.clone(),
     };
     tauri::async_runtime::spawn(async move {
         let agent = window.state::<Agent>();
@@ -296,7 +310,7 @@ fn start(
                 let models = window.state::<LocalModel>();
                 let vision = LocalVision {
                     fallback: models.0.as_ref(),
-                    exclude,
+                    exclude: &exclude,
                 };
                 return turn.run(&vision, &mut screen, &request.question).await;
             }
@@ -333,18 +347,19 @@ fn start(
             finished = run => finished,
             never = watch => never,
         };
-        let steps = u32::try_from(task.steps.len()).unwrap_or(u32::MAX);
+        let steps = carried_out(&task.steps);
         let live = matches!(sharing, Sharing::Live(_));
         let ending = task_ending(
             task.ending,
             live,
-            steps > 0 && live_ended.load(Ordering::Relaxed),
+            !task.steps.is_empty() && live_ended.load(Ordering::Relaxed),
         );
         let result = match (task.ending, ending) {
             (Ending::Failed, _) => AskOutcome::Error {
                 code: error_code(capturing, local, codex),
+                steps,
             },
-            (_, None) => AskOutcome::Cancelled,
+            (_, None) => AskOutcome::Cancelled { steps },
             (_, Some(ending @ (TaskEnding::Answered | TaskEnding::Stuck))) => {
                 let (marker, click_id) = match task.reply {
                     Some(Reply::Highlight { frame, point, .. }) => {
@@ -406,7 +421,7 @@ impl Sharing {
     ) -> Result<Access, AskOutcome> {
         match self {
             Self::Off => Ok(Access::default()),
-            Self::Once if !confirm() => Err(AskOutcome::Cancelled),
+            Self::Once if !confirm() => Err(AskOutcome::Cancelled { steps: 0 }),
             Self::Once => Ok(Access {
                 source: Some(DesktopCapture::default()),
                 ..Access::default()
@@ -416,6 +431,7 @@ impl Sharing {
                     live.snapshot(id, Instant::now(), local)
                         .ok_or(AskOutcome::Error {
                             code: AskErrorCode::LiveUnavailable,
+                            steps: 0,
                         })?;
                 Ok(Access {
                     source: Some(DesktopCapture::live(snapshot.frame)),
@@ -442,7 +458,7 @@ mod tests {
         ));
         assert!(matches!(
             Sharing::Once.authorize(&live, false, || false),
-            Err(AskOutcome::Cancelled)
+            Err(AskOutcome::Cancelled { steps: 0 })
         ));
         assert!(matches!(
             Sharing::Once.authorize(&live, false, || true),
@@ -455,7 +471,8 @@ mod tests {
         assert!(matches!(
             Sharing::Live(1).authorize(&live, false, unexpected),
             Err(AskOutcome::Error {
-                code: AskErrorCode::LiveUnavailable
+                code: AskErrorCode::LiveUnavailable,
+                steps: 0,
             })
         ));
     }
@@ -487,6 +504,26 @@ mod tests {
         assert_eq!(
             task_ending(Ending::Stopped, true, true),
             Some(TaskEnding::LiveEnded)
+        );
+    }
+
+    #[test]
+    fn the_step_count_includes_only_executed_steps() {
+        let step = |outcome| Step {
+            input: lookout::Input::Click,
+            text: "Pretty-print".into(),
+            outcome,
+        };
+        assert_eq!(carried_out(&[]), 0);
+        assert_eq!(
+            carried_out(&[
+                step(StepOutcome::Executed),
+                step(StepOutcome::Stale),
+                step(StepOutcome::Unverified),
+                step(StepOutcome::Executed),
+                step(StepOutcome::Declined),
+            ]),
+            2
         );
     }
 

@@ -3,12 +3,12 @@ use anyhow::{Result, ensure};
 use lookout::{
     Decision, Exchange, Frame, Input, Model, Point, Step, StepOutcome, View, plain_line,
 };
-use std::{process::Stdio, time::Duration};
+use std::{process::Stdio, sync::Mutex, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 pub struct LocalVision<'a> {
     pub fallback: Option<&'a Chat>,
-    pub exclude: Option<[f64; 4]>,
+    pub exclude: &'a Mutex<Option<[f64; 4]>>,
 }
 
 enum Match {
@@ -21,7 +21,8 @@ impl LocalVision<'_> {
     fn visible(&self, frame: &Frame, point: &Point) -> bool {
         let x = f64::from(point.x) / f64::from(frame.width);
         let y = f64::from(point.y) / f64::from(frame.height);
-        !self.exclude.is_some_and(|[left, top, right, bottom]| {
+        let exclude = *self.exclude.lock().unwrap();
+        !exclude.is_some_and(|[left, top, right, bottom]| {
             (left..right).contains(&x) && (top..bottom).contains(&y)
         })
     }
@@ -518,9 +519,10 @@ mod tests {
 
     #[test]
     fn ambiguous_labels_do_not_point_and_the_lookout_window_is_excluded() {
-        let mut model = LocalVision {
+        let exclude = Mutex::new(None);
+        let model = LocalVision {
             fallback: None,
-            exclude: None,
+            exclude: &exclude,
         };
         let frame = Frame {
             width: 200,
@@ -532,11 +534,40 @@ mod tests {
             model.match_label(&frame, &words, "Save".into()),
             Some(Decision::Answer(_))
         ));
-        model.exclude = Some([0.0, 0.0, 0.25, 1.0]);
+        *exclude.lock().unwrap() = Some([0.0, 0.0, 0.25, 1.0]);
         assert!(matches!(
             model.match_label(&frame, &words, "Save".into()),
             Some(Decision::Point(Point { x: 115, y: 28 }, _))
         ));
+    }
+
+    #[test]
+    fn each_lookup_ignores_the_window_area_current_at_that_lookup() {
+        let exclude = Mutex::new(Some([0.9, 0.0, 1.0, 0.1]));
+        let model = LocalVision {
+            fallback: None,
+            exclude: &exclude,
+        };
+        let frame = Frame {
+            width: 200,
+            height: 100,
+            png: vec![],
+        };
+        let words = format!("{WORDS}\n{}", WORDS.replace("\t100\t", "\t10\t"));
+        let save = next_clause("Press Save", &[]).unwrap();
+        assert!(matches!(
+            model.match_clause(&frame, &save, Some(&words)),
+            Some(Decision::Stuck(_))
+        ));
+        *exclude.lock().unwrap() = Some([0.5, 0.0, 1.0, 1.0]);
+        assert_eq!(
+            model.match_clause(&frame, &save, Some(&words)),
+            Some(Decision::Propose(
+                Point { x: 25, y: 28 },
+                "Save".into(),
+                Input::Click
+            ))
+        );
     }
 
     #[test]
@@ -642,7 +673,7 @@ mod tests {
     fn command_steps_inherit_targets_retry_stale_and_finish() {
         let model = LocalVision {
             fallback: None,
-            exclude: None,
+            exclude: &Mutex::new(None),
         };
         let frame = Frame {
             width: 300,
@@ -756,7 +787,7 @@ mod tests {
     async fn pointing_needs_an_approved_frame() {
         let model = LocalVision {
             fallback: None,
-            exclude: None,
+            exclude: &Mutex::new(None),
         };
         assert!(
             model
