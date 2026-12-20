@@ -12,7 +12,7 @@ mod screen_ipc;
 pub mod speech;
 pub mod speech_ipc;
 mod x11_click;
-mod x11_enter;
+mod x11_keys;
 
 #[cfg(test)]
 mod tests {

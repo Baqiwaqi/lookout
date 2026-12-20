@@ -15,6 +15,7 @@ const SELECTION: &str = "org.a11y.atspi.Selection";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const DBUS: &str = "org.freedesktop.DBus";
 const FOCUSED: u32 = 1 << 12;
+const NULL: &str = "/org/a11y/atspi/null";
 type Object = (String, ObjectPath);
 pub(crate) type Bounds = (i32, i32, i32, i32);
 
@@ -45,6 +46,17 @@ pub(crate) struct Destination {
     field: Field,
 }
 
+pub(crate) enum Lookup {
+    Field(Destination),
+    Refused,
+    Unknown,
+}
+
+enum Found {
+    Editable(Object, Bounds, u32),
+    Nothing,
+}
+
 fn call<T: FromVariant>(
     bus: &DBusConnection,
     name: &str,
@@ -71,26 +83,20 @@ fn call<T: FromVariant>(
 }
 
 impl Destination {
-    pub fn find(owner: Owner, point: (i32, i32)) -> Option<Self> {
-        let session = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok()?;
-        let address: String = call(
-            &session,
-            "org.a11y.Bus",
-            "/org/a11y/bus",
-            "org.a11y.Bus",
-            "GetAddress",
-            None,
-        )?;
-        let bus = DBusConnection::for_address_sync(
-            &address,
-            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-            None,
-            None::<&gio::Cancellable>,
-        )
-        .ok()?;
-        let field = resolve(&bus, &owner, point)?;
-        Some(Self { bus, owner, field })
+    pub fn find(owner: Owner, point: (i32, i32)) -> Lookup {
+        let Some(bus) = accessibility_bus() else {
+            return Lookup::Refused;
+        };
+        match locate(&bus, &owner, point) {
+            Some(Found::Nothing) => Lookup::Unknown,
+            Some(Found::Editable(object, bounds, state)) => {
+                match field(&bus, object, bounds, state) {
+                    Some(field) => Lookup::Field(Self { bus, owner, field }),
+                    None => Lookup::Refused,
+                }
+            }
+            None => Lookup::Refused,
+        }
     }
 
     pub fn single_line(&self) -> bool {
@@ -110,7 +116,9 @@ impl Destination {
         if owner != &self.owner {
             return None;
         }
-        let (object, bounds, state) = locate(&self.bus, owner, point)?;
+        let Found::Editable(object, bounds, state) = locate(&self.bus, owner, point)? else {
+            return None;
+        };
         (object == self.field.object && bounds == self.field.bounds).then_some(state)
     }
 
@@ -142,6 +150,26 @@ impl Destination {
     }
 }
 
+fn accessibility_bus() -> Option<DBusConnection> {
+    let session = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok()?;
+    let address: String = call(
+        &session,
+        "org.a11y.Bus",
+        "/org/a11y/bus",
+        "org.a11y.Bus",
+        "GetAddress",
+        None,
+    )?;
+    DBusConnection::for_address_sync(
+        &address,
+        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+        None,
+        None::<&gio::Cancellable>,
+    )
+    .ok()
+}
+
 impl Field {
     fn insertion(&self, current: Option<&Self>, text: &str) -> Option<Variant> {
         if current != Some(self) {
@@ -152,7 +180,11 @@ impl Field {
     }
 }
 
-fn matching_window(bus: &DBusConnection, owner: &Owner, deadline: Instant) -> Option<Object> {
+fn matching_window(
+    bus: &DBusConnection,
+    owner: &Owner,
+    deadline: Instant,
+) -> Option<Option<Object>> {
     let apps: Vec<Object> = call(
         bus,
         "org.a11y.atspi.Registry",
@@ -162,20 +194,24 @@ fn matching_window(bus: &DBusConnection, owner: &Owner, deadline: Instant) -> Op
         None,
     )?;
     let mut matched = None;
+    let mut seen = false;
     for (name, path) in apps {
         if Instant::now() > deadline {
             return None;
         }
-        if !name.starts_with(':')
-            || call::<u32>(
-                bus,
-                DBUS,
-                "/org/freedesktop/DBus",
-                DBUS,
-                "GetConnectionUnixProcessID",
-                Some((&name,).to_variant()),
-            ) != Some(owner.pid)
-        {
+        if !name.starts_with(':') {
+            continue;
+        }
+        let pid = call::<u32>(
+            bus,
+            DBUS,
+            "/org/freedesktop/DBus",
+            DBUS,
+            "GetConnectionUnixProcessID",
+            Some((&name,).to_variant()),
+        );
+        seen |= pid.is_none_or(|pid| pid == owner.pid);
+        if pid != Some(owner.pid) {
             continue;
         }
         let windows: Vec<Object> = call(bus, &name, &path, ACCESSIBLE, "GetChildren", None)?;
@@ -190,7 +226,11 @@ fn matching_window(bus: &DBusConnection, owner: &Owner, deadline: Instant) -> Op
             }
         }
     }
-    matched
+    match matched {
+        Some(window) => Some(Some(window)),
+        None if seen => None,
+        None => Some(None),
+    }
 }
 
 fn selected_page(bus: &DBusConnection, name: &str, path: &str) -> Option<Object> {
@@ -211,7 +251,13 @@ fn selected_page(bus: &DBusConnection, name: &str, path: &str) -> Option<Object>
 }
 
 fn resolve(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Field> {
-    let (object, bounds, state) = locate(bus, owner, point)?;
+    let Found::Editable(object, bounds, state) = locate(bus, owner, point)? else {
+        return None;
+    };
+    field(bus, object, bounds, state)
+}
+
+fn field(bus: &DBusConnection, object: Object, bounds: Bounds, state: u32) -> Option<Field> {
     let (name, path) = &object;
     if call::<i32>(bus, name, path, TEXT, "GetNSelections", None)? != 0 {
         return None;
@@ -238,17 +284,20 @@ fn resolve(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Fie
     })
 }
 
-fn locate(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<(Object, Bounds, u32)> {
+fn locate(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Found> {
     let deadline = Instant::now() + Duration::from_millis(750);
-    let mut object = matching_window(bus, owner, deadline)?;
-    for _ in 0..32 {
+    let Some(mut object) = matching_window(bus, owner, deadline)? else {
+        return Some(Found::Nothing);
+    };
+    for depth in 0..32 {
         if Instant::now() > deadline {
             return None;
         }
         let (name, path) = &object;
         let interfaces: Vec<String> = call(bus, name, path, ACCESSIBLE, "GetInterfaces", None)?;
         if interfaces.iter().any(|i| i == EDITABLE) {
-            return inspect(bus, object, point);
+            return inspect(bus, object, point)
+                .map(|(object, bounds, state)| Found::Editable(object, bounds, state));
         }
         let child: Object = if interfaces.iter().any(|i| i == SELECTION)
             && call::<String>(bus, name, path, ACCESSIBLE, "GetRoleName", None)? == "page tab list"
@@ -264,12 +313,19 @@ fn locate(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<(Obj
                 Some((point.0, point.1, 0u32).to_variant()),
             )?
         };
+        if depth == 0 && nothing_below(&object, &child) {
+            return Some(Found::Nothing);
+        }
         if child.0 != *name || child == object {
             return None;
         }
         object = child;
     }
     None
+}
+
+fn nothing_below(window: &Object, child: &Object) -> bool {
+    child.0 == window.0 && child.1.as_str() == NULL
 }
 
 fn bounds(bus: &DBusConnection, object: &Object) -> Option<Bounds> {
@@ -393,6 +449,20 @@ mod tests {
         assert!(!editable("entry", &[entry | (1 << 6), 0]));
         assert!(!editable("entry", &[entry, 1 << 11]));
         assert!(!editable("entry", &[entry]));
+    }
+
+    #[test]
+    fn only_the_null_object_directly_below_the_window_means_nothing_is_exposed() {
+        let object = |name: &str, path: &str| (name.into(), ObjectPath::try_from(path).unwrap());
+        let window = object(":1.0", "/org/a11y/atspi/accessible/1");
+        assert!(nothing_below(&window, &object(":1.0", NULL)));
+        assert!(!nothing_below(&window, &object(":1.7", NULL)));
+        assert!(!nothing_below(&window, &object("", NULL)));
+        assert!(!nothing_below(
+            &window,
+            &object(":1.0", "/org/a11y/atspi/accessible/2")
+        ));
+        assert!(!nothing_below(&window, &window));
     }
 
     #[test]

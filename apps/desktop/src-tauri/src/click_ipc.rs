@@ -1,11 +1,11 @@
 use crate::{
-    atspi_text::{Destination, InsertError, Owner},
+    atspi_text::{Destination, InsertError, Lookup, Owner},
     click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
     desktop_overlay::{self, Layout},
     live_screen::LiveScreen,
     screen_ipc::Highlight,
     x11_click::X11Click,
-    x11_enter::EnterError,
+    x11_keys::KeyError,
 };
 use gtk::{gdk, gdk_pixbuf::PixbufLoader, glib, prelude::*};
 use lookout::{Input, StepOutcome, plain_line};
@@ -24,6 +24,9 @@ const NO_FIELD: &str = "No accessible text field here. Ask again.";
 const ONE_LINE: &str = "Enter needs a one-line accessible text field. Ask again.";
 const TYPING_UNVERIFIED: &str = "Could not verify typing. Check the field.";
 const ENTER_FAILED: &str = "Clicked the field but did not press Enter. Check the field.";
+const KEYS_FAILED: &str = "Clicked the spot but did not type. Check the field.";
+const LAYOUT: &str = "Your keyboard layout cannot type this text.";
+const TERMINAL: &str = "Lookout does not type into terminals.";
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -48,6 +51,14 @@ enum Approved {
     Click,
     Type(Destination, String),
     Enter(Destination),
+    KeyboardType(String),
+    KeyboardEnter,
+}
+
+enum Spot {
+    Click,
+    Field(Destination),
+    Keyboard,
 }
 
 #[derive(Default)]
@@ -138,6 +149,19 @@ impl Target {
         self.executor.owner(&proposal.control, scale)
     }
 
+    fn keyboard(&self, missing: &'static str) -> Result<(), &'static str> {
+        let window = self
+            .confirmation
+            .pending()
+            .and_then(|proposal| u32::try_from(proposal.control.window_id).ok())
+            .ok_or(STALE)?;
+        match self.executor.terminal(window) {
+            Some(false) => Ok(()),
+            Some(true) => Err(TERMINAL),
+            None => Err(missing),
+        }
+    }
+
     fn unchanged(&self) -> bool {
         self.confirmation.pending().is_some_and(|proposal| {
             self.executor.control_at(proposal.point).as_ref() == Some(&proposal.control)
@@ -192,9 +216,9 @@ impl Review {
         &self,
         parent: &gtk::ApplicationWindow,
         action: InputAction,
-    ) -> Result<Option<Destination>, &'static str> {
+    ) -> Result<Spot, &'static str> {
         let missing = match action {
-            InputAction::Click => return Ok(None),
+            InputAction::Click => return Ok(Spot::Click),
             InputAction::Type => NO_FIELD,
             InputAction::Enter => ONE_LINE,
         };
@@ -202,13 +226,31 @@ impl Review {
             .target
             .field_owner(parent.scale_factor())
             .ok_or(missing)?;
-        let field = Destination::find(owner, self.target.position)
-            .filter(|field| action == InputAction::Type || field.single_line())
-            .ok_or(missing)?;
+        let spot = match Destination::find(owner, self.target.position) {
+            Lookup::Field(field) if action == InputAction::Type || field.single_line() => {
+                Spot::Field(field)
+            }
+            Lookup::Unknown => {
+                self.target.keyboard(missing)?;
+                Spot::Keyboard
+            }
+            Lookup::Field(_) | Lookup::Refused => return Err(missing),
+        };
         if !self.target.unchanged() {
             return Err(STALE);
         }
-        Ok(Some(field))
+        Ok(spot)
+    }
+
+    fn still_keyboard(
+        &self,
+        parent: &gtk::ApplicationWindow,
+        action: InputAction,
+    ) -> Result<(), &'static str> {
+        match self.field(parent, action)? {
+            Spot::Keyboard => Ok(()),
+            Spot::Click | Spot::Field(_) => Err(STALE),
+        }
     }
 
     fn approve(
@@ -222,16 +264,28 @@ impl Review {
             .map_err(|_| FAILED)?;
         loader.close().map_err(|_| FAILED)?;
         let pixels = loader.pixbuf().ok_or(FAILED)?;
+        let spot = self.field(parent, action)?;
+        let keyboard = matches!(spot, Spot::Keyboard);
         let (title, help, button) = match action {
             InputAction::Click => (
                 "Click the marked spot once?",
                 "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
                 "Click once",
             ),
+            InputAction::Type if keyboard => (
+                "Type at the marked spot with the keyboard?",
+                "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and type one line with the keyboard, without pressing Enter. Cancel if the red ring is not on a text field.",
+                "Type once",
+            ),
             InputAction::Type => (
                 "Type in the marked field?",
                 "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
                 "Type once",
+            ),
+            InputAction::Enter if keyboard => (
+                "Press Enter at the marked spot?",
+                "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and press Enter once. Enter may submit a form or send a message.",
+                "Press Enter",
             ),
             InputAction::Enter => (
                 "Press Enter in the marked field?",
@@ -239,7 +293,6 @@ impl Review {
                 "Press Enter",
             ),
         };
-        let field = self.field(parent, action)?;
         let dialog = gtk::MessageDialog::new(
             Some(parent),
             gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
@@ -271,10 +324,12 @@ impl Review {
         });
         dialog.set_default_response(gtk::ResponseType::Cancel);
         let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
-        let approved = accepted.then(|| match (field, entry) {
-            (Some(field), Some(entry)) => Approved::Type(field, entry.text().to_string()),
-            (Some(field), None) => Approved::Enter(field),
-            (None, _) => Approved::Click,
+        let approved = accepted.then(|| match (spot, entry) {
+            (Spot::Field(field), Some(entry)) => Approved::Type(field, entry.text().to_string()),
+            (Spot::Field(field), None) => Approved::Enter(field),
+            (Spot::Keyboard, Some(entry)) => Approved::KeyboardType(entry.text().to_string()),
+            (Spot::Keyboard, None) => Approved::KeyboardEnter,
+            (Spot::Click, _) => Approved::Click,
         });
         dialog.close();
         if let Some(display) = gdk::Display::default() {
@@ -288,7 +343,7 @@ pub(crate) fn step_outcome(result: &Result<bool, &str>) -> StepOutcome {
     match result {
         Ok(true) => StepOutcome::Executed,
         Ok(false) => StepOutcome::Declined,
-        Err(FAILED | TYPING_UNVERIFIED | ENTER_FAILED) => StepOutcome::Unverified,
+        Err(FAILED | TYPING_UNVERIFIED | ENTER_FAILED | KEYS_FAILED) => StepOutcome::Unverified,
         Err(_) => StepOutcome::Stale,
     }
 }
@@ -381,9 +436,36 @@ fn run_review(
                     field.focused(&owner, position)
                 })
                 .map_err(|error| match error {
-                    EnterError::Stale => STALE,
-                    EnterError::Click => FAILED,
-                    EnterError::Key => ENTER_FAILED,
+                    KeyError::Stale => STALE,
+                    KeyError::Click => FAILED,
+                    KeyError::Key => ENTER_FAILED,
+                    KeyError::Layout => LAYOUT,
+                })?;
+        }
+        Approved::KeyboardType(text) => {
+            review.still_keyboard(&parent, InputAction::Type)?;
+            let target = &mut review.target;
+            target
+                .executor
+                .type_text(&mut target.confirmation, target.id, &text)
+                .map_err(|error| match error {
+                    KeyError::Stale => STALE,
+                    KeyError::Click => FAILED,
+                    KeyError::Key => KEYS_FAILED,
+                    KeyError::Layout => LAYOUT,
+                })?;
+        }
+        Approved::KeyboardEnter => {
+            review.still_keyboard(&parent, InputAction::Enter)?;
+            let target = &mut review.target;
+            target
+                .executor
+                .press_enter(&mut target.confirmation, target.id, || true)
+                .map_err(|error| match error {
+                    KeyError::Stale => STALE,
+                    KeyError::Click => FAILED,
+                    KeyError::Key => ENTER_FAILED,
+                    KeyError::Layout => LAYOUT,
                 })?;
         }
         Approved::Click => {
@@ -408,14 +490,14 @@ mod tests {
     fn each_review_result_maps_to_the_checked_step_outcome() {
         assert_eq!(step_outcome(&Ok(true)), StepOutcome::Executed);
         assert_eq!(step_outcome(&Ok(false)), StepOutcome::Declined);
-        for error in [FAILED, TYPING_UNVERIFIED, ENTER_FAILED] {
+        for error in [FAILED, TYPING_UNVERIFIED, ENTER_FAILED, KEYS_FAILED] {
             assert_eq!(
                 step_outcome(&Err(error)),
                 StepOutcome::Unverified,
                 "{error}"
             );
         }
-        for error in [STALE, NO_FIELD, ONE_LINE, "Unexpected"] {
+        for error in [STALE, NO_FIELD, ONE_LINE, LAYOUT, TERMINAL, "Unexpected"] {
             assert_eq!(step_outcome(&Err(error)), StepOutcome::Stale, "{error}");
         }
     }
