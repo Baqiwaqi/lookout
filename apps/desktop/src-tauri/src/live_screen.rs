@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, watch};
 
 pub(crate) const DURATION: Duration = Duration::from_secs(1800);
 pub(crate) const SETTLE: Duration = Duration::from_secs(2);
+pub(crate) const OPEN_SETTLE: Duration = Duration::from_secs(4);
 const MAX_AGE: Duration = Duration::from_secs(3);
 
 pub struct LiveScreen<T = X11Frame>(Mutex<Option<Session<T>>>);
@@ -57,17 +58,13 @@ impl<T: Clone> LiveScreen<T> {
     pub(crate) fn during_input<R>(
         &self,
         input: impl FnOnce() -> R,
-        sent: impl FnOnce(&R) -> bool,
+        settle: impl FnOnce(&R) -> Duration,
     ) -> R {
         if let Some(session) = self.0.lock().unwrap().as_mut() {
             session.share_after = None;
         }
         let result = input();
-        let settle = if sent(&result) {
-            SETTLE
-        } else {
-            Duration::ZERO
-        };
+        let settle = settle(&result);
         if let Some(session) = self.0.lock().unwrap().as_mut() {
             session.share_after = Some(Instant::now() + settle);
         }
@@ -191,7 +188,7 @@ mod tests {
                 assert!(live.snapshot(1, taken).is_none());
                 taken
             },
-            |_| false,
+            |_| Duration::ZERO,
         );
         live.update(1, taken, "late draft");
         assert!(live.snapshot(1, Instant::now()).is_none());
@@ -214,7 +211,7 @@ mod tests {
                 assert!(live.next_frame(1, Instant::now()).is_none());
                 Instant::now()
             },
-            |_| true,
+            |_| SETTLE,
         );
         let after = Instant::now();
         for taken in [after, sent + SETTLE - Duration::from_millis(1)] {

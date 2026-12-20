@@ -1,9 +1,10 @@
 use crate::{
     agent::Agent,
+    applications::{self, Application},
     click_ipc::{Clicks, InputAction, Target},
     conversation_ipc::AskOutcome,
     desktop_overlay::{self, Layout},
-    live_screen::{LiveScreen, SETTLE},
+    live_screen::{LiveScreen, OPEN_SETTLE},
 };
 use lookout::{Frame, Input, Point, Proposal, Screen, StepOutcome};
 use lookout_observation::DesktopCapture;
@@ -88,6 +89,19 @@ impl DesktopScreen {
         }
     }
 
+    async fn show_step(
+        &self,
+        step: AskOutcome,
+        offered: bool,
+        result: oneshot::Receiver<StepOutcome>,
+    ) -> StepOutcome {
+        let _ = self.outcome.send(step);
+        if !offered {
+            return StepOutcome::Stale;
+        }
+        self.await_review(result).await
+    }
+
     async fn await_review(&self, result: oneshot::Receiver<StepOutcome>) -> StepOutcome {
         let mut abandon = Abandon {
             window: self.window.clone(),
@@ -145,26 +159,39 @@ impl Screen for DesktopScreen {
             .present(Highlight { frame, point }, Some(input), Some(report))
             .await;
         let offered = click_id.is_some();
-        let _ = self.outcome.send(AskOutcome::Step {
+        let step = AskOutcome::Step {
             number: self.steps,
             text,
             marker,
             click_id,
             proposal: action,
-        });
-        if !offered {
-            return StepOutcome::Stale;
-        }
-        self.await_review(result).await
+        };
+        self.show_step(step, offered, result).await
     }
 
-    async fn open(&mut self, _: String) -> StepOutcome {
-        StepOutcome::Stale
+    async fn open(&mut self, application: String) -> StepOutcome {
+        self.steps += 1;
+        let resolved = find_application(application.clone()).await;
+        let (report, result) = oneshot::channel();
+        let click_id = resolved.clone().and_then(|found| {
+            self.window
+                .state::<Clicks>()
+                .offer_open(self.outcome.id(), found, report)
+        });
+        let offered = click_id.is_some();
+        let step = AskOutcome::Step {
+            number: self.steps,
+            text: applications::open_text(resolved.as_ref(), &application),
+            marker: None,
+            click_id,
+            proposal: InputAction::Open,
+        };
+        self.show_step(step, offered, result).await
     }
 
     async fn refresh(&mut self) -> bool {
         self.source = None;
-        let deadline = Instant::now() + SETTLE + FRAME_WAIT;
+        let deadline = Instant::now() + OPEN_SETTLE + FRAME_WAIT;
         loop {
             let frame = self
                 .window
@@ -201,4 +228,13 @@ impl Drop for Abandon {
             let _ = self.window.run_on_main_thread(desktop_overlay::dismiss);
         }
     }
+}
+
+async fn find_application(requested: String) -> Option<Application> {
+    tokio::task::spawn_blocking(move || {
+        applications::resolve(applications::installed(), &requested)
+    })
+    .await
+    .ok()
+    .flatten()
 }

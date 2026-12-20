@@ -1,8 +1,9 @@
 use crate::{
+    applications::{self, Application},
     atspi_text::{Destination, InsertError, Lookup, Owner},
     click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
     desktop_overlay::{self, Layout},
-    live_screen::LiveScreen,
+    live_screen::{LiveScreen, OPEN_SETTLE, SETTLE},
     screen_ipc::Highlight,
     x11_click::X11Click,
     x11_keys::KeyError,
@@ -34,6 +35,7 @@ const TYPING_UNVERIFIED: &str = "Could not verify typing. Check the field.";
 const ENTER_FAILED: &str = "Clicked the field but did not press Enter. Check the field.";
 const KEYS_FAILED: &str = "Clicked the spot but did not type. Check the field.";
 const LAYOUT: &str = "Your keyboard layout cannot type this text.";
+const OPEN_HELP: &str = "Lookout starts this application without a file or an address. Cancel if you did not ask for it.";
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -42,6 +44,18 @@ pub enum InputAction {
     Click,
     Type,
     Enter,
+    Open,
+}
+
+impl InputAction {
+    fn gesture(self) -> Option<Gesture> {
+        match self {
+            Self::Click => Some(Gesture::Click),
+            Self::Type => Some(Gesture::Type),
+            Self::Enter => Some(Gesture::Enter),
+            Self::Open => None,
+        }
+    }
 }
 
 impl From<&Input> for InputAction {
@@ -82,9 +96,13 @@ impl<T> Clicks<T> {
         *slot = Slot::default();
         true
     }
+
+    fn current(&self, turn: u32) -> bool {
+        self.0.lock().unwrap().turn == Some(turn)
+    }
 }
 
-impl<T: Proposed + Send + 'static> Clicks<T> {
+impl<T: Send + 'static> Clicks<T> {
     pub(crate) fn offer(
         &self,
         turn: u32,
@@ -92,16 +110,43 @@ impl<T: Proposed + Send + 'static> Clicks<T> {
         preview: &str,
         proposal: Option<Input>,
         report: Option<oneshot::Sender<StepOutcome>>,
-    ) -> Option<String> {
+    ) -> Option<String>
+    where
+        T: Proposed,
+    {
         let id = target.id();
+        let input = InputReview {
+            target,
+            preview: preview.to_owned(),
+            proposal,
+        };
+        self.offer_review(turn, id, Step::Input(input), report)
+    }
+
+    pub(crate) fn offer_open(
+        &self,
+        turn: u32,
+        application: Application,
+        report: oneshot::Sender<StepOutcome>,
+    ) -> Option<String> {
+        let step = Step::Open(application);
+        self.offer_review(turn, ProposalId::next(), step, Some(report))
+    }
+
+    fn offer_review(
+        &self,
+        turn: u32,
+        id: ProposalId,
+        step: Step<T>,
+        report: Option<oneshot::Sender<StepOutcome>>,
+    ) -> Option<String> {
         let mut slot = self.0.lock().unwrap();
         if slot.turn != Some(turn) {
             return None;
         }
         slot.review = Some(Review {
-            target,
-            preview: preview.to_owned(),
-            proposal,
+            id,
+            step,
             expires: Instant::now() + LIFETIME,
             report,
         });
@@ -116,7 +161,7 @@ impl<T: Proposed + Send + 'static> Clicks<T> {
                 .lock()
                 .unwrap()
                 .review
-                .take_if(|review| review.target.id() == id);
+                .take_if(|review| review.id == id);
             if let Some(report) = expired.and_then(|review| review.report) {
                 let _ = report.send(StepOutcome::Declined);
             }
@@ -212,61 +257,73 @@ impl<T> Default for Slot<T> {
 }
 
 struct Review<T = Target> {
-    target: T,
-    preview: String,
-    proposal: Option<Input>,
+    id: ProposalId,
+    step: Step<T>,
     expires: Instant,
     report: Option<oneshot::Sender<StepOutcome>>,
 }
 
-impl<T: Proposed> Review<T> {
+impl<T> Review<T> {
     fn answers(&self, id: &str, action: InputAction) -> bool {
-        self.target.id().token() == id
+        self.id.token() == id
+            && match &self.step {
+                Step::Input(input) => input.accepts(action),
+                Step::Open(_) => action == InputAction::Open,
+            }
+    }
+}
+
+enum Step<T = Target> {
+    Input(InputReview<T>),
+    Open(Application),
+}
+
+struct InputReview<T = Target> {
+    target: T,
+    preview: String,
+    proposal: Option<Input>,
+}
+
+impl<T> InputReview<T> {
+    fn accepts(&self, action: InputAction) -> bool {
+        action.gesture().is_some()
             && self
                 .proposal
                 .as_ref()
                 .is_none_or(|input| InputAction::from(input) == action)
     }
-
-    fn unexpired(&self, now: Instant) -> bool {
-        now < self.expires
-    }
 }
 
-impl Review {
-    fn valid(&self, window: &Window, parent: &gtk::ApplicationWindow) -> bool {
-        let now = Instant::now();
-        self.unexpired(now)
-            && parent.is_mapped()
+impl InputReview {
+    fn valid(&self, reviewing: &Reviewing) -> bool {
+        reviewing.current()
             && Layout::current().as_ref() == Some(&self.target.layout)
             && !desktop_overlay::covers_target(
-                parent,
+                &reviewing.parent,
                 self.target.position.0,
                 self.target.position.1,
             )
-            && window
+            && reviewing
+                .window
                 .state::<LiveScreen>()
-                .latest(self.target.live, now)
+                .latest(self.target.live, Instant::now())
                 .is_some()
     }
 
     fn approve(
         &self,
         parent: &gtk::ApplicationWindow,
-        action: InputAction,
+        gesture: Gesture,
     ) -> Result<Option<Approved>, &'static str> {
         let pixels = self.preview_pixels()?;
-        let spot = self.spot(parent, action)?;
-        let (title, help, button) = wording(action, matches!(spot, Spot::Keyboard));
-        let dialog = question_dialog(parent, title, help, &pixels);
+        let spot = self.spot(parent, gesture)?;
+        let (title, help, button) = wording(gesture, matches!(spot, Spot::Keyboard));
+        let dialog = question_dialog(parent, title, help);
+        show_preview(&dialog, &pixels);
         let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         let confirm = ActionButton::new(dialog.add_button(button, gtk::ResponseType::Accept));
-        let text =
-            (action == InputAction::Type).then(|| self.text_input(&dialog, &cancel, &confirm));
-        confirm.arm_when_shown(&dialog, text.clone());
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let accepted =
-            run_above_others(&dialog) == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
+        let text = (gesture == Gesture::Type).then(|| self.text_input(&dialog, &cancel, &confirm));
+        let accepted = run_confirmation(&dialog, &confirm, text.clone());
         let approved = accepted.then(|| Approved::from_review(spot, text.map(Text::value)));
         close_and_sync(&dialog);
         Ok(approved)
@@ -284,19 +341,19 @@ impl Review {
     fn spot(
         &self,
         parent: &gtk::ApplicationWindow,
-        action: InputAction,
+        gesture: Gesture,
     ) -> Result<Spot, &'static str> {
-        let missing = match action {
-            InputAction::Click => return Ok(Spot::Click),
-            InputAction::Type => NO_FIELD,
-            InputAction::Enter => ONE_LINE,
+        let missing = match gesture {
+            Gesture::Click => return Ok(Spot::Click),
+            Gesture::Type => NO_FIELD,
+            Gesture::Enter => ONE_LINE,
         };
         let owner = self
             .target
             .field_owner(parent.scale_factor())
             .ok_or(missing)?;
         let spot = match Destination::find(owner, self.target.position) {
-            Lookup::Field(field) if action == InputAction::Type || field.single_line() => {
+            Lookup::Field(field) if gesture == Gesture::Type || field.single_line() => {
                 Spot::Field(field)
             }
             Lookup::Unknown if self.target.keyboard() => Spot::Keyboard,
@@ -383,7 +440,7 @@ impl Review {
         parent: &gtk::ApplicationWindow,
         text: &str,
     ) -> Result<(), &'static str> {
-        self.still_keyboard(parent, InputAction::Type)?;
+        self.still_keyboard(parent, Gesture::Type)?;
         let target = &mut self.target;
         target
             .executor
@@ -395,7 +452,7 @@ impl Review {
         &mut self,
         parent: &gtk::ApplicationWindow,
     ) -> Result<(), &'static str> {
-        self.still_keyboard(parent, InputAction::Enter)?;
+        self.still_keyboard(parent, Gesture::Enter)?;
         let target = &mut self.target;
         target
             .executor
@@ -406,9 +463,9 @@ impl Review {
     fn still_keyboard(
         &self,
         parent: &gtk::ApplicationWindow,
-        action: InputAction,
+        gesture: Gesture,
     ) -> Result<(), &'static str> {
-        match self.spot(parent, action)? {
+        match self.spot(parent, gesture)? {
             Spot::Keyboard => Ok(()),
             Spot::Click | Spot::Field(_) => Err(STALE),
         }
@@ -423,6 +480,47 @@ impl Review {
                 ConfirmError::ExecutionFailed(()) => FAILED,
                 _ => STALE,
             })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gesture {
+    Click,
+    Type,
+    Enter,
+}
+
+struct Reviewing<'a> {
+    window: &'a Window,
+    parent: gtk::ApplicationWindow,
+    clicks: &'a Clicks,
+    turn: u32,
+    expires: Instant,
+}
+
+impl Reviewing<'_> {
+    fn current(&self) -> bool {
+        Instant::now() < self.expires && self.parent.is_mapped() && self.clicks.current(self.turn)
+    }
+}
+
+enum ReviewError {
+    Refused(&'static str),
+    NotOpened(String),
+}
+
+impl ReviewError {
+    fn message(self) -> String {
+        match self {
+            Self::Refused(message) => message.to_owned(),
+            Self::NotOpened(name) => format!("Could not open {name}."),
+        }
+    }
+}
+
+impl From<&'static str> for ReviewError {
+    fn from(message: &'static str) -> Self {
+        Self::Refused(message)
     }
 }
 
@@ -508,86 +606,129 @@ impl ActionButton {
     }
 }
 
-pub(crate) fn step_outcome(result: &Result<bool, &str>) -> StepOutcome {
-    match result {
-        Ok(true) => StepOutcome::Executed,
-        Ok(false) => StepOutcome::Declined,
-        Err(FAILED | TYPING_UNVERIFIED | ENTER_FAILED | KEYS_FAILED) => StepOutcome::Unverified,
-        Err(_) => StepOutcome::Stale,
-    }
-}
-
 #[tauri::command]
-pub fn review_input(window: Window, id: String, action: InputAction) -> Result<bool, &'static str> {
+pub fn review_input(window: Window, id: String, action: InputAction) -> Result<bool, String> {
     let clicks = window.state::<Clicks>();
-    let (turn, mut review) = clicks.take_review(&id, action)?;
+    let (turn, mut review) = clicks.take_review(&id, action).map_err(str::to_owned)?;
     let report = review.report.take();
     let result = window.state::<LiveScreen>().during_input(
         || run_review(&window, &clicks, turn, review, action),
-        input_was_sent,
+        |result| settle_after(step_outcome(result), action),
     );
     if let Some(report) = report {
         let _ = report.send(step_outcome(&result));
     }
-    result
+    result.map_err(ReviewError::message)
 }
 
 fn run_review(
     window: &Window,
     clicks: &Clicks,
     turn: u32,
-    mut review: Review,
+    review: Review,
     action: InputAction,
-) -> Result<bool, &'static str> {
+) -> Result<bool, ReviewError> {
     desktop_overlay::dismiss();
-    let parent = window.gtk_window().map_err(|_| STALE)?;
-    if !review.valid(window, &parent) {
-        return Err(STALE);
+    let reviewing = Reviewing {
+        window,
+        parent: window.gtk_window().map_err(|_| STALE)?,
+        clicks,
+        turn,
+        expires: review.expires,
+    };
+    match (review.step, action.gesture()) {
+        (Step::Input(input), Some(gesture)) => run_input_review(&reviewing, input, gesture),
+        (Step::Open(application), None) => run_open_review(&reviewing, &application),
+        (Step::Input(_) | Step::Open(_), _) => Err(STALE.into()),
     }
-    let Some(approved) = review.approve(&parent, action)? else {
-        review.target.confirmation.cancel(review.target.id);
+}
+
+fn run_input_review(
+    reviewing: &Reviewing,
+    mut input: InputReview,
+    gesture: Gesture,
+) -> Result<bool, ReviewError> {
+    if !input.valid(reviewing) {
+        return Err(STALE.into());
+    }
+    let Some(approved) = input.approve(&reviewing.parent, gesture)? else {
+        input.target.confirmation.cancel(input.target.id);
         return Ok(false);
     };
-    let current = |review: &Review| {
-        review.valid(window, &parent) && clicks.0.lock().unwrap().turn == Some(turn)
-    };
-    if !current(&review) {
-        return Err(STALE);
+    let current = |input: &InputReview| input.valid(reviewing);
+    if !current(&input) {
+        return Err(STALE.into());
     }
-    review.perform(&parent, approved, current)?;
+    input.perform(&reviewing.parent, approved, current)?;
     Ok(true)
 }
 
-fn input_was_sent(result: &Result<bool, &'static str>) -> bool {
-    matches!(
-        step_outcome(result),
-        StepOutcome::Executed | StepOutcome::Unverified
-    )
+fn run_open_review(reviewing: &Reviewing, application: &Application) -> Result<bool, ReviewError> {
+    if !reviewing.current() {
+        return Err(STALE.into());
+    }
+    if !confirm_open(&reviewing.parent, &application.name) {
+        return Ok(false);
+    }
+    if !reviewing.current() {
+        return Err(STALE.into());
+    }
+    applications::launch(application)
+        .map_err(|_| ReviewError::NotOpened(application.name.clone()))?;
+    Ok(true)
 }
 
-fn wording(action: InputAction, keyboard: bool) -> (&'static str, &'static str, &'static str) {
-    match action {
-        InputAction::Click => (
+fn step_outcome(result: &Result<bool, ReviewError>) -> StepOutcome {
+    match result {
+        Ok(true) => StepOutcome::Executed,
+        Ok(false) => StepOutcome::Declined,
+        Err(ReviewError::Refused(FAILED | TYPING_UNVERIFIED | ENTER_FAILED | KEYS_FAILED))
+        | Err(ReviewError::NotOpened(_)) => StepOutcome::Unverified,
+        Err(ReviewError::Refused(_)) => StepOutcome::Stale,
+    }
+}
+
+fn settle_after(outcome: StepOutcome, action: InputAction) -> Duration {
+    match (outcome, action) {
+        (StepOutcome::Executed, InputAction::Open) => OPEN_SETTLE,
+        (StepOutcome::Executed | StepOutcome::Unverified, _) => SETTLE,
+        (StepOutcome::Declined | StepOutcome::Stale, _) => Duration::ZERO,
+    }
+}
+
+fn confirm_open(parent: &gtk::ApplicationWindow, name: &str) -> bool {
+    let dialog = question_dialog(parent, &format!("Open {name}?"), OPEN_HELP);
+    let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    let confirm = ActionButton::new(dialog.add_button("Open once", gtk::ResponseType::Accept));
+    cancel.grab_focus();
+    let accepted = run_confirmation(&dialog, &confirm, None);
+    close_and_sync(&dialog);
+    accepted
+}
+
+fn wording(gesture: Gesture, keyboard: bool) -> (&'static str, &'static str, &'static str) {
+    match gesture {
+        Gesture::Click => (
             "Click the marked spot once?",
             "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
             "Click once",
         ),
-        InputAction::Type if keyboard => (
+        Gesture::Type if keyboard => (
             "Type at the marked spot with the keyboard?",
             "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and type one line with the keyboard, without pressing Enter. Cancel if the red ring is not on a text field.",
             "Type once",
         ),
-        InputAction::Type => (
+        Gesture::Type => (
             "Type in the marked field?",
             "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
             "Type once",
         ),
-        InputAction::Enter if keyboard => (
+        Gesture::Enter if keyboard => (
             "Press Enter at the marked spot?",
             "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and press Enter once. Enter may submit a form or send a message.",
             "Press Enter",
         ),
-        InputAction::Enter => (
+        Gesture::Enter => (
             "Press Enter in the marked field?",
             "Lookout will recheck this field, click it, wait for it to take focus and press Enter once. Enter may submit a form or send a message.",
             "Press Enter",
@@ -595,12 +736,7 @@ fn wording(action: InputAction, keyboard: bool) -> (&'static str, &'static str, 
     }
 }
 
-fn question_dialog(
-    parent: &gtk::ApplicationWindow,
-    title: &str,
-    help: &str,
-    pixels: &Pixbuf,
-) -> gtk::MessageDialog {
+fn question_dialog(parent: &gtk::ApplicationWindow, title: &str, help: &str) -> gtk::MessageDialog {
     let dialog = gtk::MessageDialog::new(
         Some(parent),
         gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
@@ -609,10 +745,13 @@ fn question_dialog(
         title,
     );
     dialog.format_secondary_text(Some(help));
+    dialog
+}
+
+fn show_preview(dialog: &gtk::MessageDialog, pixels: &Pixbuf) {
     let image = gtk::Image::from_pixbuf(Some(pixels));
     dialog.content_area().pack_start(&image, false, false, 10);
     image.show();
-    dialog
 }
 
 fn proposed_text(proposal: Option<&Input>) -> Option<&str> {
@@ -643,6 +782,16 @@ fn add_text_entry(dialog: &gtk::MessageDialog, confirm: ActionButton) -> Text {
     entry.show();
     entry.grab_focus();
     Text::Entered(entry)
+}
+
+fn run_confirmation(
+    dialog: &gtk::MessageDialog,
+    confirm: &ActionButton,
+    text: Option<Text>,
+) -> bool {
+    confirm.arm_when_shown(dialog, text);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    run_above_others(dialog) == gtk::ResponseType::Accept && dialog.has_toplevel_focus()
 }
 
 fn run_above_others(dialog: &gtk::MessageDialog) -> gtk::ResponseType {
@@ -688,12 +837,21 @@ mod tests {
             .unwrap()
     }
 
+    fn firefox() -> Application {
+        Application {
+            id: "firefox.desktop".into(),
+            name: "Firefox".into(),
+        }
+    }
+
     #[test]
     fn only_the_current_turn_can_offer_a_review() {
         let clicks = Clicks::<ProposalId>::default();
         assert!(clicks.offer(1, proposal(), "png", None, None).is_none());
         clicks.begin(1);
         assert!(clicks.offer(2, proposal(), "png", None, None).is_none());
+        let (report, _) = oneshot::channel();
+        assert!(clicks.offer_open(2, firefox(), report).is_none());
         let id = clicks.offer(1, proposal(), "png", None, None).unwrap();
         assert!(!clicks.abandon(2));
         assert!(clicks.abandon(1));
@@ -715,8 +873,34 @@ mod tests {
         );
         let (turn, review) = clicks.take_review(&id, InputAction::Enter).unwrap();
         assert_eq!(turn, 3);
-        assert_eq!(review.target.token(), id);
+        assert_eq!(review.id.token(), id);
+        assert!(matches!(review.step, Step::Input(input) if input.target.token() == id));
         assert!(clicks.take_review(&id, InputAction::Enter).is_err());
+    }
+
+    #[test]
+    fn a_pointed_reply_answers_any_input_but_never_an_open() {
+        let clicks = Clicks::<ProposalId>::default();
+        clicks.begin(1);
+        let id = clicks.offer(1, proposal(), "png", None, None).unwrap();
+        assert!(clicks.take_review(&id, InputAction::Open).is_err());
+        assert!(clicks.take_review(&id, InputAction::Type).is_ok());
+    }
+
+    #[test]
+    fn an_open_review_answers_once_and_only_to_open() {
+        let clicks = Clicks::<ProposalId>::default();
+        clicks.begin(4);
+        let (report, _) = oneshot::channel();
+        let id = clicks.offer_open(4, firefox(), report).unwrap();
+        for action in [InputAction::Click, InputAction::Type, InputAction::Enter] {
+            assert!(clicks.take_review(&id, action).is_err());
+        }
+        let (turn, review) = clicks.take_review(&id, InputAction::Open).unwrap();
+        assert_eq!(turn, 4);
+        assert!(review.report.is_some());
+        assert!(matches!(review.step, Step::Open(application) if application == firefox()));
+        assert!(clicks.take_review(&id, InputAction::Open).is_err());
     }
 
     #[test]
@@ -724,10 +908,11 @@ mod tests {
         let clicks = Clicks::<ProposalId>::default();
         clicks.begin(1);
         let offered = Instant::now();
-        let id = clicks.offer(1, proposal(), "png", None, None).unwrap();
-        let (_, review) = clicks.take_review(&id, InputAction::Type).unwrap();
-        assert!(review.unexpired(offered + LIFETIME - Duration::from_millis(1)));
-        assert!(!review.unexpired(Instant::now() + LIFETIME));
+        let (report, _) = oneshot::channel();
+        let id = clicks.offer_open(1, firefox(), report).unwrap();
+        let (_, review) = clicks.take_review(&id, InputAction::Open).unwrap();
+        assert!(offered + LIFETIME <= review.expires);
+        assert!(review.expires <= Instant::now() + LIFETIME);
     }
 
     #[test]
@@ -744,13 +929,42 @@ mod tests {
         assert_eq!(step_outcome(&Ok(false)), StepOutcome::Declined);
         for error in [FAILED, TYPING_UNVERIFIED, ENTER_FAILED, KEYS_FAILED] {
             assert_eq!(
-                step_outcome(&Err(error)),
+                step_outcome(&Err(error.into())),
                 StepOutcome::Unverified,
                 "{error}"
             );
         }
         for error in [STALE, NO_FIELD, ONE_LINE, LAYOUT, "Unexpected"] {
-            assert_eq!(step_outcome(&Err(error)), StepOutcome::Stale, "{error}");
+            assert_eq!(
+                step_outcome(&Err(error.into())),
+                StepOutcome::Stale,
+                "{error}"
+            );
+        }
+        let not_opened = ReviewError::NotOpened("Firefox".into());
+        assert_eq!(not_opened.message(), "Could not open Firefox.");
+        let not_opened = Err(ReviewError::NotOpened("Firefox".into()));
+        assert_eq!(step_outcome(&not_opened), StepOutcome::Unverified);
+    }
+
+    #[test]
+    fn an_opened_application_gets_longer_to_settle_than_input() {
+        assert_eq!(
+            settle_after(StepOutcome::Executed, InputAction::Open),
+            OPEN_SETTLE
+        );
+        for action in [InputAction::Click, InputAction::Type, InputAction::Enter] {
+            assert_eq!(settle_after(StepOutcome::Executed, action), SETTLE);
+            assert_eq!(settle_after(StepOutcome::Unverified, action), SETTLE);
+        }
+        assert_eq!(
+            settle_after(StepOutcome::Unverified, InputAction::Open),
+            SETTLE
+        );
+        for action in [InputAction::Click, InputAction::Open] {
+            for outcome in [StepOutcome::Declined, StepOutcome::Stale] {
+                assert_eq!(settle_after(outcome, action), Duration::ZERO);
+            }
         }
     }
 }

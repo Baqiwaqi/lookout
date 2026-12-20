@@ -1,4 +1,5 @@
 pub mod agent;
+mod applications;
 mod atspi_text;
 pub mod click_confirmation;
 pub mod click_ipc;
