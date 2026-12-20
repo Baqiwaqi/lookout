@@ -18,11 +18,15 @@ struct Shot(AtomicUsize);
 impl Capture for Shot {
     async fn capture(&self) -> Result<Frame> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(Frame {
-            png: vec![],
-            width: 100,
-            height: 50,
-        })
+        Ok(frame())
+    }
+}
+
+fn frame() -> Frame {
+    Frame {
+        png: vec![],
+        width: 100,
+        height: 50,
     }
 }
 
@@ -172,6 +176,11 @@ async fn run(
     (task, events)
 }
 
+async fn run_without_stop(model: &Planner, desk: &mut Desk, question: &str) -> Task {
+    let mut session = Session::default();
+    run(&mut session, model, desk, question, pending()).await.0
+}
+
 fn click(steps: &[Step], view: View<'_>) -> Result<Decision> {
     Ok(match view {
         View::Available => Decision::Observe,
@@ -185,14 +194,15 @@ fn click(steps: &[Step], view: View<'_>) -> Result<Decision> {
 }
 
 fn click_three_then_answer(steps: &[Step], view: View<'_>) -> Result<Decision> {
-    if steps.len() == 3 {
-        return Ok(Decision::Answer("Sent".into()));
-    }
-    click(steps, view)
+    click_then_answer(3, steps, view)
 }
 
 fn click_four_then_answer(steps: &[Step], view: View<'_>) -> Result<Decision> {
-    if steps.len() == 4 {
+    click_then_answer(4, steps, view)
+}
+
+fn click_then_answer(clicks: usize, steps: &[Step], view: View<'_>) -> Result<Decision> {
+    if steps.len() == clicks {
         return Ok(Decision::Answer("Sent".into()));
     }
     click(steps, view)
@@ -219,14 +229,8 @@ fn exchange(question: &str, answer: String) -> Exchange {
 async fn continuation_captures_first_and_never_offers_available() {
     let model = Planner::new(click_three_then_answer);
     let mut desk = Desk::new(&[]);
-    let (task, events) = run(
-        &mut Session::default(),
-        &model,
-        &mut desk,
-        "Send it",
-        pending(),
-    )
-    .await;
+    let mut session = Session::default();
+    let (task, events) = run(&mut session, &model, &mut desk, "Send it", pending()).await;
     assert_eq!(task.ending, Ending::Done);
     assert_eq!(
         events,
@@ -250,11 +254,7 @@ async fn continuation_captures_first_and_never_offers_available() {
     assert_eq!(
         desk.proposals[0],
         Proposal {
-            frame: Frame {
-                png: vec![],
-                width: 100,
-                height: 50,
-            },
+            frame: frame(),
             point: Point { x: 2, y: 3 },
             input: Input::Click,
             text: "Button 1".into(),
@@ -391,14 +391,7 @@ async fn a_declined_step_ends_the_task_without_refreshing() {
 async fn the_budget_allows_exactly_twenty_five_steps() {
     let model = Planner::new(click);
     let mut desk = Desk::new(&[]);
-    let (task, _) = run(
-        &mut Session::default(),
-        &model,
-        &mut desk,
-        "Keep going",
-        pending(),
-    )
-    .await;
+    let task = run_without_stop(&model, &mut desk, "Keep going").await;
     assert_eq!(task.ending, Ending::Budget);
     assert_eq!(task.result, "Stopped after 25 steps.");
     assert_eq!(desk.proposals.len(), MAX_STEPS);
@@ -414,14 +407,7 @@ async fn three_failed_steps_in_a_row_end_the_task() {
         StepOutcome::Unverified,
         StepOutcome::Stale,
     ]);
-    let (task, _) = run(
-        &mut Session::default(),
-        &model,
-        &mut desk,
-        "Send it",
-        pending(),
-    )
-    .await;
+    let task = run_without_stop(&model, &mut desk, "Send it").await;
     assert_eq!(task.ending, Ending::Failures);
     assert_eq!(
         task.result,
@@ -440,14 +426,7 @@ async fn a_success_resets_the_failure_count() {
         StepOutcome::Stale,
         StepOutcome::Unverified,
     ]);
-    let (task, _) = run(
-        &mut Session::default(),
-        &model,
-        &mut desk,
-        "Send it",
-        pending(),
-    )
-    .await;
+    let task = run_without_stop(&model, &mut desk, "Send it").await;
     assert_eq!(task.ending, Ending::Done);
     let outcomes: Vec<_> = task.steps.iter().map(|step| step.outcome).collect();
     assert_eq!(
@@ -466,14 +445,8 @@ async fn no_fresh_screen_pauses_the_task() {
     let model = Planner::new(click);
     let mut desk = Desk::new(&[]);
     desk.refresh = false;
-    let (task, events) = run(
-        &mut Session::default(),
-        &model,
-        &mut desk,
-        "Send it",
-        pending(),
-    )
-    .await;
+    let mut session = Session::default();
+    let (task, events) = run(&mut session, &model, &mut desk, "Send it", pending()).await;
     assert_eq!(task.ending, Ending::NoScreen);
     assert_eq!(
         task.result,
@@ -502,14 +475,7 @@ async fn typed_text_must_come_from_the_question_on_later_steps() {
         ))
     });
     let mut desk = Desk::new(&[]);
-    let (task, _) = run(
-        &mut Session::default(),
-        &model,
-        &mut desk,
-        "Click search, type Amsterdam",
-        pending(),
-    )
-    .await;
+    let task = run_without_stop(&model, &mut desk, "Click search, type Amsterdam").await;
     assert_eq!(task.ending, Ending::Failed);
     assert_eq!(
         task.result,
@@ -616,8 +582,7 @@ async fn a_model_error_fails_with_its_text() {
     assert_eq!(events.last(), Some(&Failed));
 }
 
-#[tokio::test]
-async fn failed_or_stopped_without_steps_leaves_history_unchanged() -> Result<()> {
+async fn session_with_one_exchange() -> Result<Session> {
     let mut session = Session::default();
     session
         .ask(
@@ -627,8 +592,12 @@ async fn failed_or_stopped_without_steps_leaves_history_unchanged() -> Result<()
             |_| {},
         )
         .await?;
-    let before = vec![exchange("first", "ok".into())];
+    Ok(session)
+}
 
+#[tokio::test]
+async fn failed_without_steps_leaves_history_unchanged() -> Result<()> {
+    let mut session = session_with_one_exchange().await?;
     let failing = Planner::new(|_, _| Err(anyhow!("Model offline")));
     let (task, events) = run(
         &mut session,
@@ -640,8 +609,13 @@ async fn failed_or_stopped_without_steps_leaves_history_unchanged() -> Result<()
     .await;
     assert_eq!(task.ending, Ending::Failed);
     assert_eq!(events, [Started, TEXT, Failed]);
-    assert_eq!(session.history(), before);
+    assert_eq!(session.history(), [exchange("first", "ok".into())]);
+    Ok(())
+}
 
+#[tokio::test]
+async fn stopped_without_steps_leaves_history_unchanged() -> Result<()> {
+    let mut session = session_with_one_exchange().await?;
     let mut waiting = Planner::new(click);
     waiting.hang_at = Some(0);
     let stop = signal(&waiting.stop);
@@ -649,8 +623,13 @@ async fn failed_or_stopped_without_steps_leaves_history_unchanged() -> Result<()
     assert_eq!(task.ending, Ending::Stopped);
     assert!(task.steps.is_empty());
     assert_eq!(events, [Started, TEXT, Cancelled]);
-    assert_eq!(session.history(), before);
+    assert_eq!(session.history(), [exchange("first", "ok".into())]);
+    Ok(())
+}
 
+#[tokio::test]
+async fn an_empty_answer_without_screen_leaves_history_unchanged() -> Result<()> {
+    let mut session = session_with_one_exchange().await?;
     let mut screen = Desk::new(&[]);
     screen.shot = None;
     let (task, _) = run(
@@ -663,7 +642,7 @@ async fn failed_or_stopped_without_steps_leaves_history_unchanged() -> Result<()
     .await;
     assert_eq!(task.ending, Ending::Failed);
     assert_eq!(task.result, "Empty answer");
-    assert_eq!(session.history(), before);
+    assert_eq!(session.history(), [exchange("first", "ok".into())]);
     Ok(())
 }
 

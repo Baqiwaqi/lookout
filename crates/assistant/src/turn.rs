@@ -1,4 +1,6 @@
-use crate::{Capture, Decision, Exchange, Input, Model, Reply, Step, View, plain_line};
+use crate::{
+    Capture, Decision, Exchange, Frame, Input, Model, Point, Reply, Step, View, plain_line,
+};
 use anyhow::{Result, anyhow, ensure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,57 +32,76 @@ pub(super) async fn run_turn(
     ensure!(!question.trim().is_empty(), "Empty question");
     let mut frame = None;
     if !steps.is_empty() {
-        let source = source.ok_or_else(|| anyhow!("Screen access disabled"))?;
-        emit(TurnEvent::Capturing);
-        frame = Some(source.capture().await?);
+        frame = Some(capture(source, emit).await?);
     }
     loop {
-        let view = match (&frame, source) {
-            (Some(image), _) => View::Observed(image),
-            (None, Some(_)) => View::Available,
-            _ => View::Disabled,
-        };
+        let view = current_view(frame.as_ref(), source);
         emit(TurnEvent::AskingModel {
             with_image: frame.is_some(),
         });
-        let (point, text, input) = match model.decide(history, question, steps, view).await? {
+        match model.decide(history, question, steps, view).await? {
             Decision::Observe => {
                 ensure!(frame.is_none(), "Repeated observation refused");
-                let source = source.ok_or_else(|| anyhow!("Screen access disabled"))?;
-                emit(TurnEvent::Capturing);
-                frame = Some(source.capture().await?);
-                continue;
+                frame = Some(capture(source, emit).await?);
             }
-            Decision::Answer(text) => {
-                ensure!(!text.trim().is_empty(), "Empty answer");
-                return Ok(Reply::Answer(text));
+            Decision::Answer(text) => return Ok(Reply::Answer(require_answer(text)?)),
+            Decision::Stuck(text) => return Ok(Reply::Stuck(require_answer(text)?)),
+            Decision::Point(point, text) => return highlight(frame, point, text, None),
+            Decision::Propose(point, text, input) => {
+                require_quoted_typing(question, &input)?;
+                return highlight(frame, point, text, Some(input));
             }
-            Decision::Stuck(text) => {
-                ensure!(!text.trim().is_empty(), "Empty answer");
-                return Ok(Reply::Stuck(text));
-            }
-            Decision::Point(point, text) => (point, text, None),
-            Decision::Propose(point, text, input) => (point, text, Some(input)),
-        };
-        if let Some(Input::Type(value)) = &input {
-            ensure!(
-                plain_line(value) && quotes(question, value),
-                "Typing requires one line from the current request"
-            );
         }
-        let frame = frame.ok_or_else(|| anyhow!("No frame to point at"))?;
-        ensure!(
-            point.x < frame.width && point.y < frame.height,
-            "Point outside image"
-        );
-        ensure!(!text.trim().is_empty(), "Empty label");
-        return Ok(Reply::Highlight {
-            frame,
-            point,
-            text,
-            input,
-        });
     }
+}
+
+async fn capture(source: Option<&impl Capture>, emit: &mut impl FnMut(TurnEvent)) -> Result<Frame> {
+    let source = source.ok_or_else(|| anyhow!("Screen access disabled"))?;
+    emit(TurnEvent::Capturing);
+    source.capture().await
+}
+
+fn current_view<'a>(frame: Option<&'a Frame>, source: Option<&impl Capture>) -> View<'a> {
+    match (frame, source) {
+        (Some(image), _) => View::Observed(image),
+        (None, Some(_)) => View::Available,
+        _ => View::Disabled,
+    }
+}
+
+fn require_answer(text: String) -> Result<String> {
+    ensure!(!text.trim().is_empty(), "Empty answer");
+    Ok(text)
+}
+
+fn highlight(
+    frame: Option<Frame>,
+    point: Point,
+    text: String,
+    input: Option<Input>,
+) -> Result<Reply> {
+    let frame = frame.ok_or_else(|| anyhow!("No frame to point at"))?;
+    ensure!(
+        point.x < frame.width && point.y < frame.height,
+        "Point outside image"
+    );
+    ensure!(!text.trim().is_empty(), "Empty label");
+    Ok(Reply::Highlight {
+        frame,
+        point,
+        text,
+        input,
+    })
+}
+
+fn require_quoted_typing(question: &str, input: &Input) -> Result<()> {
+    if let Input::Type(value) = input {
+        ensure!(
+            plain_line(value) && quotes(question, value),
+            "Typing requires one line from the current request"
+        );
+    }
+    Ok(())
 }
 
 fn quotes(question: &str, value: &str) -> bool {

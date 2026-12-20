@@ -30,20 +30,8 @@ pub fn parse(line: &str, interactive: bool) -> Result<ChatInput<'_>> {
         "/screen" | "/image" if !interactive => {
             bail!("Image sharing requires an interactive terminal. Piped questions are text-only.")
         }
-        "/screen" => {
-            ensure!(!args.is_empty(), "Usage: /screen QUESTION");
-            Ok(ChatInput::Ask {
-                question: args,
-                source: Some(Source::Desktop),
-            })
-        }
-        "/image" => {
-            let (path, question) = image_args(args)?;
-            Ok(ChatInput::Ask {
-                question,
-                source: Some(Source::File(path.into())),
-            })
-        }
+        "/screen" => screen_question(args),
+        "/image" => image_question(args),
         _ if command.starts_with('/') => {
             bail!("Unknown or incomplete command. Type /help for commands.")
         }
@@ -60,18 +48,25 @@ fn split_first(input: &str) -> (&str, &str) {
         .map_or((input, ""), |(first, rest)| (first, rest.trim_start()))
 }
 
+fn screen_question(args: &str) -> Result<ChatInput<'_>> {
+    ensure!(!args.is_empty(), "Usage: /screen QUESTION");
+    Ok(ChatInput::Ask {
+        question: args,
+        source: Some(Source::Desktop),
+    })
+}
+
+fn image_question(args: &str) -> Result<ChatInput<'_>> {
+    let (path, question) = image_args(args)?;
+    Ok(ChatInput::Ask {
+        question,
+        source: Some(Source::File(path.into())),
+    })
+}
+
 fn image_args(input: &str) -> Result<(&str, &str)> {
     let (path, question) = match input.chars().next() {
-        Some(quote @ ('"' | '\'')) => {
-            let Some((path, rest)) = input[1..].split_once(quote) else {
-                bail!("Missing closing quote in the PNG path");
-            };
-            ensure!(
-                rest.starts_with(char::is_whitespace),
-                "Usage: /image PATH QUESTION"
-            );
-            (path, rest.trim_start())
-        }
+        Some(quote @ ('"' | '\'')) => split_quoted(&input[1..], quote)?,
         _ => split_first(input),
     };
     ensure!(
@@ -79,6 +74,17 @@ fn image_args(input: &str) -> Result<(&str, &str)> {
         "Usage: /image PATH QUESTION"
     );
     Ok((path, question))
+}
+
+fn split_quoted(input: &str, quote: char) -> Result<(&str, &str)> {
+    let Some((path, rest)) = input.split_once(quote) else {
+        bail!("Missing closing quote in the PNG path");
+    };
+    ensure!(
+        rest.starts_with(char::is_whitespace),
+        "Usage: /image PATH QUESTION"
+    );
+    Ok((path, rest.trim_start()))
 }
 
 #[cfg(test)]

@@ -31,11 +31,6 @@ pub enum Input {
     Enter,
 }
 
-pub fn plain_line(text: &str) -> bool {
-    !text.is_empty()
-        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-}
-
 #[derive(Debug, PartialEq)]
 pub enum Decision {
     Answer(String),
@@ -90,4 +85,9 @@ pub trait Model {
 
 pub trait Capture {
     fn capture(&self) -> impl Future<Output = Result<Frame>> + Send;
+}
+
+pub fn plain_line(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     time::Duration,
 };
@@ -31,6 +32,32 @@ fn fixture() -> (Command, TcpListener) {
 struct Request {
     socket: TcpStream,
     messages: Value,
+}
+
+impl Request {
+    fn reply(mut self, decision: Value) {
+        let body = json!({"choices":[{"message":{"content":decision.to_string()}}]}).to_string();
+        write!(
+            self.socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+    }
+
+    fn answer(self, text: &str) {
+        self.reply(json!({"action":"answer","text":text}));
+    }
+
+    fn interrupt(mut self, child: &Child) {
+        kill_process(Pid::from_child(child), Signal::INT).unwrap();
+        let bytes = self
+            .socket
+            .read(&mut [0])
+            .expect("expected the CLI to disconnect");
+        assert_eq!(bytes, 0);
+    }
 }
 
 fn request(server: &TcpListener) -> Request {
@@ -69,32 +96,6 @@ fn expect_text(server: &TcpListener, question: &str, history: &[(&str, &str)]) -
     request
 }
 
-impl Request {
-    fn reply(mut self, decision: Value) {
-        let body = json!({"choices":[{"message":{"content":decision.to_string()}}]}).to_string();
-        write!(
-            self.socket,
-            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-            body.len(),
-            body
-        )
-        .unwrap();
-    }
-
-    fn answer(self, text: &str) {
-        self.reply(json!({"action":"answer","text":text}));
-    }
-
-    fn interrupt(mut self, child: &Child) {
-        kill_process(Pid::from_child(child), Signal::INT).unwrap();
-        let bytes = self
-            .socket
-            .read(&mut [0])
-            .expect("expected the CLI to disconnect");
-        assert_eq!(bytes, 0);
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn interactive_chat(command: &mut Command) -> (Child, std::fs::File) {
     use rustix::pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt};
@@ -114,6 +115,12 @@ fn piped_chat(command: &mut Command, lines: &str) -> Child {
     child
 }
 
+fn generated_png(dir: &Path) -> PathBuf {
+    let input = dir.join("input.png");
+    RgbImage::new(80, 80).save(&input).unwrap();
+    input
+}
+
 fn finish(child: Child) -> Output {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -123,9 +130,8 @@ fn finish(child: Child) -> Output {
 #[test]
 fn png_roundtrip_with_local_chat_endpoint() {
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input.png");
+    let input = generated_png(dir.path());
     let output = dir.path().join("marked.png");
-    RgbImage::new(80, 80).save(&input).unwrap();
     let (mut command, server) = fixture();
     let child = command
         .args(["where?", "--image"])
@@ -164,8 +170,7 @@ fn png_roundtrip_with_local_chat_endpoint() {
 #[test]
 fn chat_sends_only_text_after_a_highlight_and_reports_progress_on_stderr() {
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input.png");
-    RgbImage::new(80, 80).save(&input).unwrap();
+    let input = generated_png(dir.path());
     let (mut command, server) = fixture();
     let child = piped_chat(
         command.args(["--progress", "where?", "--image"]).arg(input),
@@ -238,8 +243,7 @@ fn chat_recovers_when_the_opening_image_is_missing() {
 #[test]
 fn interrupting_an_image_question_keeps_history_and_expires_access() {
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input.png");
-    RgbImage::new(80, 80).save(&input).unwrap();
+    let input = generated_png(dir.path());
     let (mut command, server) = fixture();
     let (child, mut terminal) = interactive_chat(command.args(["--progress", "first"]));
     expect_text(&server, "first", &[]).answer("remembered");

@@ -61,18 +61,8 @@ pub trait Screen {
 
 pub fn describe(steps: &[Step]) -> String {
     let lines = steps.iter().zip(1..).map(|(step, number)| {
-        let label = &step.text;
-        let action = match &step.input {
-            Input::Click => format!("click {label:?}"),
-            Input::Type(value) => format!("type {value:?} into {label:?}"),
-            Input::Enter => format!("press Enter in {label:?}"),
-        };
-        let result = match step.outcome {
-            StepOutcome::Executed => "executed",
-            StepOutcome::Stale => "not executed because the target changed or was unavailable",
-            StepOutcome::Unverified => "sent but not verified",
-            StepOutcome::Declined => "declined by the user",
-        };
+        let action = describe_action(&step.input, &step.text);
+        let result = describe_outcome(step.outcome);
         format!("{number}. {action}: {result}")
     });
     once(
@@ -82,6 +72,23 @@ pub fn describe(steps: &[Step]) -> String {
     .chain(lines)
     .collect::<Vec<_>>()
     .join("\n")
+}
+
+fn describe_action(input: &Input, label: &str) -> String {
+    match input {
+        Input::Click => format!("click {label:?}"),
+        Input::Type(value) => format!("type {value:?} into {label:?}"),
+        Input::Enter => format!("press Enter in {label:?}"),
+    }
+}
+
+fn describe_outcome(outcome: StepOutcome) -> &'static str {
+    match outcome {
+        StepOutcome::Executed => "executed",
+        StepOutcome::Stale => "not executed because the target changed or was unavailable",
+        StepOutcome::Unverified => "sent but not verified",
+        StepOutcome::Declined => "declined by the user",
+    }
 }
 
 pub(super) async fn run(
@@ -98,42 +105,14 @@ pub(super) async fn run(
         let turn = run_turn(model, screen.source(), history, question, &steps, emit);
         let reply = match race(&mut stop, turn, false).await {
             None => return end(Ending::Stopped, steps),
-            Some(Err(error)) => {
-                return Task {
-                    ending: Ending::Failed,
-                    result: format!("{error:#}"),
-                    reply: None,
-                    steps,
-                };
-            }
+            Some(Err(error)) => return failed(&error, steps),
             Some(Ok(reply)) => reply,
         };
-        let (frame, point, input, text) = match reply {
-            Reply::Highlight {
-                frame,
-                point,
-                input: Some(input),
-                text,
-            } => (frame, point, input, text),
-            reply => {
-                return Task {
-                    ending: if matches!(reply, Reply::Stuck(_)) {
-                        Ending::Stuck
-                    } else {
-                        Ending::Done
-                    },
-                    result: reply.text().to_owned(),
-                    reply: Some(reply),
-                    steps,
-                };
-            }
+        let proposal = match into_proposal(reply) {
+            Ok(proposal) => proposal,
+            Err(reply) => return answered(reply, steps),
         };
-        let proposal = Proposal {
-            frame,
-            point,
-            input: input.clone(),
-            text: text.clone(),
-        };
+        let (input, text) = (proposal.input.clone(), proposal.text.clone());
         let Some(outcome) = race(&mut stop, screen.act(proposal), true).await else {
             return end(Ending::Stopped, steps);
         };
@@ -142,46 +121,14 @@ pub(super) async fn run(
             text,
             outcome,
         });
-        let failed = steps
-            .iter()
-            .rev()
-            .take(MAX_FAILED_STEPS)
-            .filter(|step| matches!(step.outcome, StepOutcome::Stale | StepOutcome::Unverified))
-            .count();
-        if outcome == StepOutcome::Declined {
-            return end(Ending::Declined, steps);
-        }
-        if failed == MAX_FAILED_STEPS {
-            return end(Ending::Failures, steps);
-        }
-        if steps.len() == MAX_STEPS {
-            return end(Ending::Budget, steps);
+        if let Some(ending) = ending_after_step(&steps) {
+            return end(ending, steps);
         }
         match race(&mut stop, screen.refresh(), false).await {
             None => return end(Ending::Stopped, steps),
             Some(false) => return end(Ending::NoScreen, steps),
             Some(true) => {}
         }
-    }
-}
-
-fn end(ending: Ending, steps: Vec<Step>) -> Task {
-    let result = match ending {
-        Ending::Declined => "The user did not confirm the last step.".to_owned(),
-        Ending::Budget => format!("Stopped after {MAX_STEPS} steps."),
-        Ending::Failures => {
-            format!("Stopped after {MAX_FAILED_STEPS} steps in a row could not be completed.")
-        }
-        Ending::NoScreen => {
-            "Paused because Lookout could not see the screen after the last step.".to_owned()
-        }
-        _ => "Stopped before the task finished.".to_owned(),
-    };
-    Task {
-        ending,
-        result,
-        reply: None,
-        steps,
     }
 }
 
@@ -206,4 +153,82 @@ async fn race<T>(
         work.as_mut().poll(cx).map(Some)
     })
     .await
+}
+
+fn end(ending: Ending, steps: Vec<Step>) -> Task {
+    let result = match ending {
+        Ending::Declined => "The user did not confirm the last step.".to_owned(),
+        Ending::Budget => format!("Stopped after {MAX_STEPS} steps."),
+        Ending::Failures => {
+            format!("Stopped after {MAX_FAILED_STEPS} steps in a row could not be completed.")
+        }
+        Ending::NoScreen => {
+            "Paused because Lookout could not see the screen after the last step.".to_owned()
+        }
+        _ => "Stopped before the task finished.".to_owned(),
+    };
+    Task {
+        ending,
+        result,
+        reply: None,
+        steps,
+    }
+}
+
+fn failed(error: &anyhow::Error, steps: Vec<Step>) -> Task {
+    Task {
+        ending: Ending::Failed,
+        result: format!("{error:#}"),
+        reply: None,
+        steps,
+    }
+}
+
+fn into_proposal(reply: Reply) -> Result<Proposal, Reply> {
+    match reply {
+        Reply::Highlight {
+            frame,
+            point,
+            input: Some(input),
+            text,
+        } => Ok(Proposal {
+            frame,
+            point,
+            input,
+            text,
+        }),
+        reply => Err(reply),
+    }
+}
+
+fn answered(reply: Reply, steps: Vec<Step>) -> Task {
+    Task {
+        ending: if matches!(reply, Reply::Stuck(_)) {
+            Ending::Stuck
+        } else {
+            Ending::Done
+        },
+        result: reply.text().to_owned(),
+        reply: Some(reply),
+        steps,
+    }
+}
+
+fn ending_after_step(steps: &[Step]) -> Option<Ending> {
+    let failed = steps
+        .iter()
+        .rev()
+        .take(MAX_FAILED_STEPS)
+        .filter(|step| matches!(step.outcome, StepOutcome::Stale | StepOutcome::Unverified))
+        .count();
+    if steps.last()?.outcome == StepOutcome::Declined {
+        return Some(Ending::Declined);
+    }
+    if failed == MAX_FAILED_STEPS {
+        return Some(Ending::Failures);
+    }
+    if steps.len() == MAX_STEPS {
+        return Some(Ending::Budget);
+    }
+    None
 }

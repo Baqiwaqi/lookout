@@ -10,6 +10,7 @@ const TEXT: TurnEvent = AskingModel { with_image: false };
 const IMAGE: TurnEvent = AskingModel { with_image: true };
 
 struct Screen(AtomicUsize);
+
 impl Capture for Screen {
     async fn capture(&self) -> Result<Frame> {
         self.0.fetch_add(1, Ordering::Relaxed);
@@ -20,7 +21,9 @@ impl Capture for Screen {
         })
     }
 }
+
 struct Script(fn(View<'_>) -> Decision);
+
 impl Model for Script {
     async fn decide(
         &self,
@@ -31,6 +34,41 @@ impl Model for Script {
     ) -> Result<Decision> {
         Ok(self.0(view))
     }
+}
+
+struct Waiting {
+    expected_history: Vec<Exchange>,
+}
+
+impl Model for Waiting {
+    async fn decide(
+        &self,
+        history: &[Exchange],
+        _: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
+        assert_eq!(history, self.expected_history);
+        match view {
+            View::Available => Ok(Decision::Observe),
+            _ => pending().await,
+        }
+    }
+}
+
+impl Capture for Waiting {
+    async fn capture(&self) -> Result<Frame> {
+        pending().await
+    }
+}
+
+fn cancel_pending(turn: impl Future<Output = Result<Reply>>) {
+    let mut turn = std::pin::pin!(turn);
+    assert!(
+        turn.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
 }
 
 #[tokio::test]
@@ -138,41 +176,6 @@ async fn history_keeps_whole_recent_exchanges_within_both_limits() -> Result<()>
         .await?;
     assert!(session.history().is_empty());
     Ok(())
-}
-
-struct Waiting {
-    expected_history: Vec<Exchange>,
-}
-
-impl Model for Waiting {
-    async fn decide(
-        &self,
-        history: &[Exchange],
-        _: &str,
-        _: &[Step],
-        view: View<'_>,
-    ) -> Result<Decision> {
-        assert_eq!(history, self.expected_history);
-        match view {
-            View::Available => Ok(Decision::Observe),
-            _ => pending().await,
-        }
-    }
-}
-
-impl Capture for Waiting {
-    async fn capture(&self) -> Result<Frame> {
-        pending().await
-    }
-}
-
-fn cancel_pending(turn: impl Future<Output = Result<Reply>>) {
-    let mut turn = std::pin::pin!(turn);
-    assert!(
-        turn.as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
 }
 
 #[tokio::test]
