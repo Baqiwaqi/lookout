@@ -4,8 +4,6 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 use tokio::{fs, io::AsyncWriteExt};
 
-const SOURCE: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1";
 const NETWORK: &str = "Download failed. Check your connection and try again.";
 const STORAGE: &str = "Could not save this model. Check available disk space.";
 const INVALID: &str = "The downloaded model failed verification.";
@@ -20,8 +18,7 @@ pub async fn install(
         .timeout(Duration::from_secs(600))
         .build()
         .map_err(|_| NETWORK)?;
-    let url = format!("{SOURCE}/ggml-{}.bin", model.id);
-    let response = client.get(url).send().await.map_err(|_| NETWORK)?;
+    let response = client.get(model.url).send().await.map_err(|_| NETWORK)?;
     save(root, model, response, progress).await
 }
 
@@ -75,40 +72,45 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_complete_verified_download_becomes_available() {
-        let root = tempfile::tempdir().unwrap();
-        let model = Model {
-            id: "fixture",
-            name: "Test",
-            bytes: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        };
-        for body in ["ab", "bad", "abcd", "abc"] {
-            let server = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}", server.local_addr().unwrap());
-            let response = std::thread::spawn(move || {
-                let (mut client, _) = server.accept().unwrap();
-                let _ = client.read(&mut [0; 1024]).unwrap();
-                write!(
-                    client,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
+        for file in ["ggml-fixture.bin", "fixture-Q8_0.gguf"] {
+            let root = tempfile::tempdir().unwrap();
+            let model = Model {
+                id: "fixture",
+                name: "Test",
+                file,
+                url: "https://huggingface.co/example/repo/resolve/rev/file",
+                bytes: 3,
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            };
+            for body in ["ab", "bad", "abcd", "abc"] {
+                let server = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}", server.local_addr().unwrap());
+                let response = std::thread::spawn(move || {
+                    let (mut client, _) = server.accept().unwrap();
+                    let _ = client.read(&mut [0; 1024]).unwrap();
+                    write!(
+                        client,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                });
+                let result = save(
+                    root.path(),
+                    &model,
+                    reqwest::get(url).await.unwrap(),
+                    |_| {},
                 )
-                .unwrap();
-            });
-            let result = save(
-                root.path(),
-                &model,
-                reqwest::get(url).await.unwrap(),
-                |_| {},
-            )
-            .await;
-            response.join().unwrap();
-            assert_eq!(result.is_ok(), body == "abc");
-            assert_eq!(model.installed(root.path()), body == "abc");
-            assert_eq!(
-                root.path().read_dir().unwrap().count(),
-                usize::from(body == "abc")
-            );
+                .await;
+                response.join().unwrap();
+                assert_eq!(result.is_ok(), body == "abc");
+                assert_eq!(model.installed(root.path()), body == "abc");
+                assert_eq!(root.path().join(file).is_file(), body == "abc");
+                assert_eq!(
+                    root.path().read_dir().unwrap().count(),
+                    usize::from(body == "abc")
+                );
+            }
         }
     }
 }
