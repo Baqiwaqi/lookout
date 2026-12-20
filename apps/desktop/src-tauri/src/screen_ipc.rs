@@ -1,6 +1,7 @@
 use crate::{
+    agent::Agent,
     click_ipc::{Clicks, InputAction, Target},
-    conversation_ipc::{AskOutcome, Sharing},
+    conversation_ipc::AskOutcome,
     desktop_overlay::{self, Layout},
     live_screen::{LiveScreen, SETTLE},
 };
@@ -31,11 +32,10 @@ impl Highlight {
 pub(crate) struct DesktopScreen {
     pub window: Window,
     pub outcome: Channel<AskOutcome>,
-    pub sharing: Sharing,
-    pub local: bool,
+    pub live: u32,
     pub layout: Option<Layout>,
     pub source: Option<Arc<DesktopCapture>>,
-    pub revoked: Option<watch::Receiver<()>>,
+    pub revoked: watch::Receiver<()>,
     pub steps: u32,
     pub exclude: Arc<Mutex<Option<[f64; 4]>>>,
 }
@@ -52,14 +52,8 @@ impl DesktopScreen {
             && let Some(size) = capture.original_size()
             && let Some(position) = layout.locate(size, &highlight.point, highlight.frame_size())
         {
-            let live = match self.sharing {
-                Sharing::Live(id) => Some((id, self.local)),
-                _ => None,
-            };
-            target = Target::prepare(&layout, capture, &highlight, live);
-            let check =
-                self.sharing
-                    .target_check(&self.window, self.local, capture, &highlight.point);
+            target = Target::prepare(&layout, capture, &highlight, self.live);
+            let check = self.target_check(capture, &highlight.point);
             let parent = self.window.clone();
             let _ = self.window.run_on_main_thread(move || {
                 if let Ok(gtk) = parent.gtk_window() {
@@ -82,6 +76,16 @@ impl DesktopScreen {
                 .offer(self.outcome.id(), target, preview, input, report)
         });
         (marker, click_id)
+    }
+
+    fn target_check(&self, capture: &DesktopCapture, point: &Point) -> impl Fn() -> bool + use<> {
+        let target = capture.target_patch(point);
+        let host = self.window.clone();
+        let live = self.live;
+        move || {
+            let frame = host.state::<LiveScreen>().latest(live, Instant::now());
+            matches!((&target, frame), (Some(patch), Some(frame)) if patch.matches(&frame))
+        }
     }
 
     fn request_attention_if_unfocused(&self) {
@@ -108,9 +112,7 @@ impl DesktopScreen {
     }
 
     fn live_ended(&self) -> bool {
-        self.revoked
-            .as_ref()
-            .is_some_and(|revoked| revoked.has_changed().is_err())
+        self.revoked.has_changed().is_err()
     }
 
     async fn window_bounds(&self) -> Option<[f64; 4]> {
@@ -171,17 +173,14 @@ impl Screen for DesktopScreen {
 
     async fn refresh(&mut self) -> bool {
         self.source = None;
-        let Sharing::Live(id) = self.sharing else {
-            return false;
-        };
         let deadline = Instant::now() + SETTLE + FRAME_WAIT;
         loop {
-            let frame =
-                self.window
-                    .state::<LiveScreen>()
-                    .next_frame(id, Instant::now(), self.local);
+            let frame = self
+                .window
+                .state::<LiveScreen>()
+                .next_frame(self.live, Instant::now());
             if let Some(frame) = frame {
-                if self.local {
+                if self.window.state::<Agent>().local() {
                     let bounds = self.window_bounds().await;
                     *self.exclude.lock().unwrap() = bounds;
                 }

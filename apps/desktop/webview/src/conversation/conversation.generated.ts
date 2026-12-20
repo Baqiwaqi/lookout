@@ -4,8 +4,10 @@ export type AskOutcome = { "kind": "delta", text: string, } | { "kind": "working
 
 export type AskErrorCode = "empty_question" | "busy" | "model_not_configured" | "codex_failed" | "capture_failed" | "live_unavailable" | "local_failed" | "request_failed";
 
-export type TaskEnding = "answered" | "stuck" | "declined" | "budget" | "failures" | "needs_live" | "live_ended";
+export type TaskEnding = "answered" | "stuck" | "declined" | "budget" | "failures" | "live_ended";
 
-export type LiveStatus = { "kind": "ready", seconds: number, direct: boolean, } | { "kind": "ended" } | { "kind": "failed" };
+export type LiveStatus = { "kind": "ready", seconds: number, } | { "kind": "ended" } | { "kind": "failed" };
 
 export type InputAction = "click" | "type" | "enter";
+
+export type AgentInfo = { name: string, local: boolean, };

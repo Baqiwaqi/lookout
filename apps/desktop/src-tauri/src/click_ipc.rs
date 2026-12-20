@@ -130,7 +130,7 @@ pub(crate) struct Target {
     executor: X11Click,
     layout: Layout,
     position: (i32, i32),
-    live: Option<(u32, bool)>,
+    live: u32,
 }
 
 impl Target {
@@ -138,7 +138,7 @@ impl Target {
         layout: &Layout,
         capture: &DesktopCapture,
         highlight: &Highlight,
-        live: Option<(u32, bool)>,
+        live: u32,
     ) -> Option<Self> {
         let size = capture.original_size()?;
         let point = layout.input_point(size, &highlight.point, highlight.frame_size())?;
@@ -210,12 +210,10 @@ impl Review {
                 self.target.position.0,
                 self.target.position.1,
             )
-            && self.target.live.is_none_or(|(id, local)| {
-                window
-                    .state::<LiveScreen>()
-                    .latest(id, now, local)
-                    .is_some()
-            })
+            && window
+                .state::<LiveScreen>()
+                .latest(self.target.live, now)
+                .is_some()
     }
 
     fn approve(

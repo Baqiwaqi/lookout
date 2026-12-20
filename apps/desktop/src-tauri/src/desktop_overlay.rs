@@ -107,12 +107,12 @@ pub(crate) fn show(
     parent: &gtk::ApplicationWindow,
     layout: Layout,
     (x, y): (i32, i32),
-    check: Option<impl Fn() -> bool + 'static>,
+    check: impl Fn() -> bool + 'static,
 ) {
     if Layout::current().as_ref() != Some(&layout)
         || !parent.is_mapped()
         || covers_target(parent, x, y)
-        || check.as_ref().is_some_and(|current| !current())
+        || !check()
     {
         return;
     }
@@ -125,9 +125,7 @@ pub(crate) fn show(
     dismiss();
     let popup = marker_window(parent, &shape, (x, y));
     ACTIVE.with(|active| active.set(Some(&popup)));
-    if let Some(current) = check {
-        close_when_stale(&popup, current);
-    }
+    close_when_stale(&popup, check);
     close_when_covered_or_expired(parent, popup, screen, (x, y));
 }
 
