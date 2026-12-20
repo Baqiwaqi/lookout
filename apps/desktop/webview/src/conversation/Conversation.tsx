@@ -7,6 +7,7 @@ import "./conversation.css";
 
 type Props = {
   readonly session: number;
+  readonly asks: boolean;
   readonly local: boolean;
   readonly canDictate: boolean;
   readonly notice: string;
@@ -20,8 +21,8 @@ function compactHeight(answer: Answer | null) {
   return answer.ending === null || answer.marker === null ? 260 : 348;
 }
 
-export function Conversation({ session, fit, showReply, expanded, ...composer }: Props) {
-  const conversation = useConversation(session);
+export function Conversation({ session, asks, fit, showReply, expanded, ...composer }: Props) {
+  const conversation = useConversation(session, asks);
   const { answer } = conversation;
   const height = compactHeight(answer);
   React.useEffect(() => {

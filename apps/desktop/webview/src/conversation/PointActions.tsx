@@ -1,4 +1,5 @@
 import * as React from "react";
+import { confirming } from "./reviewStatus";
 import type { Review } from "./useReview";
 
 const choices = [
@@ -17,7 +18,7 @@ export function PointActions({ id, review }: { readonly id: string; readonly rev
           type="button"
           title={title}
           onClick={() => {
-            review.start(id, action);
+            review.start(id, action, confirming);
           }}
         >
           {label}

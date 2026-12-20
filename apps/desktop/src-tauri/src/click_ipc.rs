@@ -3,7 +3,7 @@ use crate::{
     atspi_text::{Destination, InsertError, Lookup, Owner},
     click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
     desktop_overlay::{self, Layout},
-    live_screen::{LiveScreen, OPEN_SETTLE, SETTLE},
+    live_screen::{LiveScreen, OPEN_SETTLE, SETTLE, StepConsent},
     screen_ipc::Highlight,
     x11_click::X11Click,
     x11_keys::KeyError,
@@ -310,6 +310,17 @@ impl InputReview {
                 .is_some()
     }
 
+    fn approval(
+        &self,
+        reviewing: &Reviewing,
+        gesture: Gesture,
+    ) -> Result<Option<Approved>, &'static str> {
+        if reviewing.asks {
+            return self.approve(reviewing, gesture);
+        }
+        self.approve_without_asking(&reviewing.parent, gesture)
+    }
+
     fn approve(
         &self,
         reviewing: &Reviewing,
@@ -328,6 +339,22 @@ impl InputReview {
         let approved = accepted.then(|| Approved::from_review(spot, text.map(Text::value)));
         close_and_sync(&dialog);
         Ok(approved)
+    }
+
+    fn approve_without_asking(
+        &self,
+        parent: &gtk::ApplicationWindow,
+        gesture: Gesture,
+    ) -> Result<Option<Approved>, &'static str> {
+        let spot = self.spot(parent, gesture)?;
+        let text = proposed_text(self.proposal.as_ref());
+        Ok(match (gesture, text) {
+            (Gesture::Type, Some(text)) if plain_line(text) => {
+                Some(Approved::from_review(spot, Some(text.to_owned())))
+            }
+            (Gesture::Type, _) => None,
+            (Gesture::Click | Gesture::Enter, _) => Some(Approved::from_review(spot, None)),
+        })
     }
 
     fn preview_pixels(&self) -> Result<Pixbuf, &'static str> {
@@ -497,6 +524,7 @@ struct Reviewing<'a> {
     clicks: &'a Clicks,
     turn: u32,
     expires: Instant,
+    asks: bool,
 }
 
 impl Reviewing<'_> {
@@ -636,6 +664,7 @@ fn run_review(
         clicks,
         turn,
         expires: review.expires,
+        asks: asks(window.state::<LiveScreen>().steps(), &review.step),
     };
     match (review.step, action.gesture()) {
         (Step::Input(input), Some(gesture)) => run_input_review(&reviewing, input, gesture),
@@ -652,7 +681,7 @@ fn run_input_review(
     if !input.valid(reviewing) {
         return Err(STALE.into());
     }
-    let Some(approved) = input.approve(reviewing, gesture)? else {
+    let Some(approved) = input.approval(reviewing, gesture)? else {
         input.target.confirmation.cancel(input.target.id);
         return Ok(false);
     };
@@ -668,7 +697,7 @@ fn run_open_review(reviewing: &Reviewing, application: &Application) -> Result<b
     if !reviewing.current() {
         return Err(STALE.into());
     }
-    if !confirm_open(reviewing, &application.name) {
+    if reviewing.asks && !confirm_open(reviewing, &application.name) {
         return Ok(false);
     }
     if !reviewing.current() {
@@ -677,6 +706,14 @@ fn run_open_review(reviewing: &Reviewing, application: &Application) -> Result<b
     applications::launch(application)
         .map_err(|_| ReviewError::NotOpened(application.name.clone()))?;
     Ok(true)
+}
+
+fn asks<T>(steps: StepConsent, step: &Step<T>) -> bool {
+    match (steps, step) {
+        (StepConsent::AskEach, _) => true,
+        (StepConsent::AllowAll, Step::Input(input)) => input.proposal.is_none(),
+        (StepConsent::AllowAll, Step::Open(_)) => false,
+    }
 }
 
 fn step_outcome(result: &Result<bool, ReviewError>) -> StepOutcome {
@@ -979,5 +1016,29 @@ mod tests {
                 assert_eq!(settle_after(outcome, action), Duration::ZERO);
             }
         }
+    }
+
+    #[test]
+    fn only_steps_the_task_proposed_skip_the_dialog_when_the_session_allows_all() {
+        let input = |input: Option<Input>| {
+            Step::Input(InputReview {
+                target: proposal(),
+                preview: "png".into(),
+                proposal: input,
+            })
+        };
+        let proposed = [
+            input(Some(Input::Click)),
+            input(Some(Input::Type("Tim".into()))),
+            input(Some(Input::Enter)),
+            Step::Open(firefox()),
+        ];
+        for step in &proposed {
+            assert!(asks(StepConsent::AskEach, step));
+            assert!(!asks(StepConsent::AllowAll, step));
+        }
+        let pointed = input(None);
+        assert!(asks(StepConsent::AskEach, &pointed));
+        assert!(asks(StepConsent::AllowAll, &pointed));
     }
 }

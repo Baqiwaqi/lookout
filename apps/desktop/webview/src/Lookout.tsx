@@ -21,6 +21,7 @@ export function Lookout() {
         <Conversation
           key={session.live.id}
           session={session.live.id}
+          asks={session.live.asks}
           local={session.local}
           canDictate={library.canDictate}
           notice={session.notice?.text ?? ""}

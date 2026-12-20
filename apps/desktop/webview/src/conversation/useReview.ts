@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { InputAction } from "./conversation.generated";
 import { reviewInput } from "./conversation.ipc";
-import { confirming, expired, reviewFailed, reviewed, type ReviewStatus } from "./reviewStatus";
+import { expired, reviewFailed, reviewed, type ReviewStatus } from "./reviewStatus";
 
 const lifetime = 30_000;
 
@@ -21,8 +21,8 @@ export function useReview(clickId: string | null) {
     setStatuses((current) => ({ ...current, [id]: next }));
   }
 
-  function start(id: string, action: InputAction) {
-    update(id, confirming);
+  function start(id: string, action: InputAction, waiting: ReviewStatus) {
+    update(id, waiting);
     reviewInput(id, action)
       .then((done) => {
         update(id, reviewed(action, done));

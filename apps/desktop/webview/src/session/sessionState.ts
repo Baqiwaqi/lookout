@@ -7,6 +7,12 @@ export function countdown(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+export function stepsNote(asks: boolean) {
+  return asks
+    ? null
+    : { label: "All steps allowed", title: "Steps run without asking until the session ends." };
+}
+
 export function unconfigured(agent: Readonly<AgentInfo> | null) {
   return agent?.name === null;
 }
