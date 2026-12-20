@@ -1,4 +1,5 @@
 use super::*;
+use crate::task_rules::{STUCK_ONLY_WHEN, TYPING_RULE};
 use lookout::{Input, Point, StepKind, StepOutcome};
 use std::{fs, sync::Arc};
 use tokio::process::Command;
@@ -322,7 +323,7 @@ async fn screen_turn_must_complete_before_showing_the_ring() {
 }
 
 #[tokio::test]
-async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
+async fn requested_screenshot_can_propose_typing_its_own_wording_but_cannot_execute_it() {
     let log = tempfile::NamedTempFile::new().unwrap();
     let answer = final_answer(json!({
         "point":{"x":8,"y":2}, "text":"Search", "action":"type", "type_text":"Amsterdam"
@@ -335,7 +336,7 @@ async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
     ));
     let frame = frame(9, 3, vec![1]);
     let reply = codex
-        .decide(&[], "Type Amsterdam", &[], View::Observed(&frame))
+        .decide(&[], "Search for a city", &[], View::Observed(&frame))
         .await
         .unwrap();
     assert!(
@@ -441,6 +442,13 @@ fn accepts_a_stuck_reply_with_or_without_a_screen() {
         screen_reply::parse(&stuck, View::Available).unwrap(),
         Decision::Stuck(text) if text == "No matching field"
     ));
+}
+
+#[test]
+fn screen_instructions_let_the_model_write_open_wording() {
+    let instructions = screen_reply::instructions(&frame(9, 3, vec![1]));
+    assert!(instructions.contains(TYPING_RULE) && instructions.contains(STUCK_ONLY_WHEN));
+    assert!(!instructions.contains("verbatim"));
 }
 
 #[test]

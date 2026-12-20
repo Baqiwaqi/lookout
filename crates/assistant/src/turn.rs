@@ -4,6 +4,7 @@ use crate::{
 use anyhow::{Result, anyhow, bail, ensure};
 
 const MAX_APPLICATION_CHARS: usize = 64;
+const MAX_TYPED_CHARS: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEvent {
@@ -70,7 +71,7 @@ pub(super) async fn run_turn(
             Decision::Stuck(text) => Reply::Stuck(require_answer(text)?),
             Decision::Point(point, text) => highlight(frame, point, text, None)?,
             Decision::Propose(point, text, input) => {
-                require_quoted_typing(question, &input)?;
+                require_typing(&input)?;
                 highlight(frame, point, text, Some(input))?
             }
         };
@@ -126,56 +127,12 @@ fn require_application(application: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
-fn require_quoted_typing(question: &str, input: &Input) -> Result<()> {
+fn require_typing(input: &Input) -> Result<()> {
     if let Input::Type(value) = input {
         ensure!(
-            plain_line(value) && quotes(question, value),
-            "Typing requires one line from the current request"
+            plain_line(value) && value.chars().count() <= MAX_TYPED_CHARS,
+            "Typing requires one line of at most {MAX_TYPED_CHARS} characters"
         );
     }
     Ok(())
-}
-
-fn quotes(question: &str, value: &str) -> bool {
-    let inside = |edge: Option<char>, neighbour: Option<char>| {
-        edge.is_some_and(char::is_alphanumeric) && neighbour.is_some_and(char::is_alphanumeric)
-    };
-    question.match_indices(value).any(|(start, found)| {
-        let before = question[..start].chars().next_back();
-        let after = question[start + found.len()..].chars().next();
-        !inside(value.chars().next(), before) && !inside(value.chars().next_back(), after)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::quotes;
-
-    #[test]
-    fn typed_text_must_be_whole_words_of_the_request() {
-        let request = "Type hello@example.com in E-mail, then type Leave at the door.";
-        for value in [
-            "hello@example.com",
-            "Leave at the door",
-            "door",
-            "E-mail",
-            "@",
-        ] {
-            assert!(quotes(request, value), "{value}");
-        }
-        for value in [
-            "h",
-            "ello",
-            "example.co",
-            "eave at the door",
-            "Leave at the doo",
-            "evil",
-        ] {
-            assert!(!quotes(request, value), "{value}");
-        }
-        assert!(quotes("type a then b", "a"));
-        assert!(!quotes("type abc", "a"));
-        assert!(quotes("caf\u{e9} au lait", "au"));
-        assert!(!quotes("caf\u{e9}s", "caf"));
-    }
 }
