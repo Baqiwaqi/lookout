@@ -49,3 +49,9 @@ With Codex, choose when to share the latest screenshot.
 With a Chat Completions server, Lookout sends the screenshot only if the model asks.
 
 Press Ctrl+Enter to send text only. Click **Stop** to end sharing.
+
+## Tasks
+
+With **Live screen** on, ask for several steps at once, such as "Click Search, type Amsterdam, then press Enter". Lookout proposes one step at a time and you confirm each one. After each step it waits two seconds, reads the screen again and continues until the task is done or stuck, 25 steps have run, or you press Escape. With **Ask with screen**, Lookout stops after one step.
+
+If another window covers Lookout after a click, bring Lookout back and click the step's button. Enter works only in a one-line text field that Lookout can read.

@@ -1,0 +1,181 @@
+use crate::{
+    click_ipc::{Clicks, InputAction, Target},
+    conversation_ipc::{AskOutcome, Sharing},
+    desktop_overlay::{self, Layout},
+    live_screen::{LiveScreen, SETTLE},
+};
+use lookout::{Frame, Input, Point, Proposal, Screen, StepOutcome};
+use lookout_observation::DesktopCapture;
+use std::{
+    future::pending,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tauri::{Manager, UserAttentionType, Window, ipc::Channel};
+use tokio::sync::{oneshot, watch};
+
+const POLL: Duration = Duration::from_millis(250);
+const FRAME_WAIT: Duration = Duration::from_secs(3);
+
+pub(crate) struct Highlight {
+    pub frame: Frame,
+    pub point: Point,
+}
+
+impl Highlight {
+    pub(crate) fn frame_size(&self) -> (u32, u32) {
+        (self.frame.width, self.frame.height)
+    }
+}
+
+pub(crate) struct DesktopScreen {
+    pub window: Window,
+    pub outcome: Channel<AskOutcome>,
+    pub sharing: Sharing,
+    pub local: bool,
+    pub layout: Option<Layout>,
+    pub source: Option<Arc<DesktopCapture>>,
+    pub revoked: Option<watch::Receiver<()>>,
+    pub steps: u32,
+}
+
+struct Abandon {
+    window: Window,
+    turn: u32,
+    armed: bool,
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if self.armed && self.window.state::<Clicks>().abandon(self.turn) {
+            let _ = self.window.run_on_main_thread(desktop_overlay::dismiss);
+        }
+    }
+}
+
+impl DesktopScreen {
+    pub(crate) async fn present(
+        &mut self,
+        highlight: Highlight,
+        input: Option<Input>,
+        report: Option<oneshot::Sender<StepOutcome>>,
+    ) -> (Option<String>, Option<String>) {
+        let mut target = None;
+        if let (Some(layout), Some(capture)) = (self.layout.clone(), self.source.as_deref())
+            && let Some(size) = capture.original_size()
+            && let Some(position) = layout.locate(size, &highlight.point, highlight.frame_size())
+        {
+            let live = match self.sharing {
+                Sharing::Live(id) => Some((id, self.local)),
+                _ => None,
+            };
+            target = Target::prepare(&layout, capture, &highlight, live);
+            let check =
+                self.sharing
+                    .target_check(&self.window, self.local, capture, &highlight.point);
+            let parent = self.window.clone();
+            let _ = self.window.run_on_main_thread(move || {
+                if let Ok(gtk) = parent.gtk_window() {
+                    desktop_overlay::show(&gtk, layout, position, check);
+                }
+            });
+        }
+        let source = self.source.clone();
+        let Highlight { frame, point } = highlight;
+        let marker = tokio::task::spawn_blocking(move || match source {
+            Some(source) => source.marked_preview(frame, &point).ok(),
+            None => lookout_observation::marked_preview(frame, &point).ok(),
+        })
+        .await
+        .ok()
+        .flatten();
+        let click_id = target.zip(marker.as_deref()).and_then(|(target, preview)| {
+            self.window
+                .state::<Clicks>()
+                .offer(self.outcome.id(), target, preview, input, report)
+        });
+        (marker, click_id)
+    }
+
+    fn live_ended(&self) -> bool {
+        self.revoked
+            .as_ref()
+            .is_some_and(|revoked| revoked.has_changed().is_err())
+    }
+}
+
+impl Screen for DesktopScreen {
+    type Source = DesktopCapture;
+
+    fn source(&self) -> Option<&DesktopCapture> {
+        self.source.as_deref()
+    }
+
+    async fn act(&mut self, proposal: Proposal) -> StepOutcome {
+        self.steps += 1;
+        let Proposal {
+            frame,
+            point,
+            input,
+            text,
+        } = proposal;
+        let action = InputAction::from(&input);
+        let (report, result) = oneshot::channel();
+        let (marker, click_id) = self
+            .present(Highlight { frame, point }, Some(input), Some(report))
+            .await;
+        let offered = click_id.is_some();
+        let _ = self.outcome.send(AskOutcome::Step {
+            number: self.steps,
+            text,
+            marker,
+            click_id,
+            proposal: action,
+        });
+        if !self.window.is_focused().unwrap_or(false) {
+            let _ = self
+                .window
+                .request_user_attention(Some(UserAttentionType::Informational));
+        }
+        if !offered {
+            return StepOutcome::Stale;
+        }
+        let mut abandon = Abandon {
+            window: self.window.clone(),
+            turn: self.outcome.id(),
+            armed: true,
+        };
+        let received = result.await;
+        abandon.armed = false;
+        match received {
+            Ok(outcome) => outcome,
+            Err(_) if self.live_ended() => pending().await,
+            Err(_) => StepOutcome::Declined,
+        }
+    }
+
+    async fn refresh(&mut self) -> bool {
+        self.source = None;
+        let Sharing::Live(id) = self.sharing else {
+            return false;
+        };
+        let deadline = Instant::now() + SETTLE + FRAME_WAIT;
+        loop {
+            let frame =
+                self.window
+                    .state::<LiveScreen>()
+                    .next_frame(id, Instant::now(), self.local);
+            if let Some(frame) = frame {
+                self.source = Some(Arc::new(DesktopCapture::live(frame)));
+                let _ = self.outcome.send(AskOutcome::Working {
+                    step: self.steps + 1,
+                });
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}

@@ -1,24 +1,29 @@
 use crate::{
     atspi_text::{Destination, InsertError, Owner},
     click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
-    conversation::Highlight,
     desktop_overlay::{self, Layout},
     live_screen::LiveScreen,
+    screen_ipc::Highlight,
     x11_click::X11Click,
+    x11_enter::EnterError,
 };
 use gtk::{gdk, gdk_pixbuf::PixbufLoader, glib, prelude::*};
-use lookout::{Input, plain_line};
+use lookout::{Input, StepOutcome, plain_line};
 use lookout_observation::DesktopCapture;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{Manager, Window};
+use tokio::sync::oneshot;
 
 const LIFETIME: Duration = Duration::from_secs(30);
 const STALE: &str = "Target changed or expired. Ask again.";
 const FAILED: &str = "Could not verify the action. Check the target.";
 const NO_FIELD: &str = "No accessible text field here. Ask again.";
+const ONE_LINE: &str = "Enter needs a one-line accessible text field. Ask again.";
+const TYPING_UNVERIFIED: &str = "Could not verify typing. Check the field.";
+const ENTER_FAILED: &str = "Clicked the field but did not press Enter. Check the field.";
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -42,6 +47,7 @@ impl From<&Input> for InputAction {
 enum Approved {
     Click,
     Type(Destination, String),
+    Enter(Destination),
 }
 
 #[derive(Default)]
@@ -58,6 +64,7 @@ struct Review {
     preview: String,
     proposal: Option<Input>,
     expires: Instant,
+    report: Option<oneshot::Sender<StepOutcome>>,
 }
 
 impl Clicks {
@@ -78,6 +85,7 @@ impl Clicks {
         target: Target,
         preview: &str,
         proposal: Option<Input>,
+        report: Option<oneshot::Sender<StepOutcome>>,
     ) -> Option<String> {
         let id = target.id;
         let mut slot = self.0.lock().unwrap();
@@ -89,16 +97,29 @@ impl Clicks {
             preview: preview.to_owned(),
             proposal,
             expires: Instant::now() + LIFETIME,
+            report,
         });
         let state = self.0.clone();
         glib::timeout_add_once(LIFETIME, move || {
-            state
+            let expired = state
                 .lock()
                 .unwrap()
                 .review
                 .take_if(|review| review.target.id == id);
+            if let Some(report) = expired.and_then(|review| review.report) {
+                let _ = report.send(StepOutcome::Declined);
+            }
         });
         Some(id.token())
+    }
+
+    pub(crate) fn abandon(&self, turn: u32) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        if slot.turn != Some(turn) {
+            return false;
+        }
+        *slot = Slot::default();
+        true
     }
 }
 
@@ -167,6 +188,29 @@ impl Review {
             })
     }
 
+    fn field(
+        &self,
+        parent: &gtk::ApplicationWindow,
+        action: InputAction,
+    ) -> Result<Option<Destination>, &'static str> {
+        let missing = match action {
+            InputAction::Click => return Ok(None),
+            InputAction::Type => NO_FIELD,
+            InputAction::Enter => ONE_LINE,
+        };
+        let owner = self
+            .target
+            .field_owner(parent.scale_factor())
+            .ok_or(missing)?;
+        let field = Destination::find(owner, self.target.position)
+            .filter(|field| action == InputAction::Type || field.single_line())
+            .ok_or(missing)?;
+        if !self.target.unchanged() {
+            return Err(STALE);
+        }
+        Ok(Some(field))
+    }
+
     fn approve(
         &self,
         parent: &gtk::ApplicationWindow,
@@ -178,31 +222,24 @@ impl Review {
             .map_err(|_| FAILED)?;
         loader.close().map_err(|_| FAILED)?;
         let pixels = loader.pixbuf().ok_or(FAILED)?;
-        let (title, help, button, destination) = match action {
-            InputAction::Enter => return Err(FAILED),
+        let (title, help, button) = match action {
             InputAction::Click => (
                 "Click the marked spot once?",
                 "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
                 "Click once",
-                None,
             ),
-            InputAction::Type => {
-                let owner = self
-                    .target
-                    .field_owner(parent.scale_factor())
-                    .ok_or(NO_FIELD)?;
-                let field = Destination::find(owner, self.target.position).ok_or(NO_FIELD)?;
-                if !self.target.unchanged() {
-                    return Err(STALE);
-                }
-                (
-                    "Type in the marked field?",
-                    "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
-                    "Type once",
-                    Some(field),
-                )
-            }
+            InputAction::Type => (
+                "Type in the marked field?",
+                "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
+                "Type once",
+            ),
+            InputAction::Enter => (
+                "Press Enter in the marked field?",
+                "Lookout will recheck this field, click it, wait for it to take focus and press Enter once. Enter may submit a form or send a message.",
+                "Press Enter",
+            ),
         };
+        let field = self.field(parent, action)?;
         let dialog = gtk::MessageDialog::new(
             Some(parent),
             gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
@@ -216,7 +253,7 @@ impl Review {
         image.show();
         let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
-        let input = destination.map(|field| {
+        let entry = (action == InputAction::Type).then(|| {
             let entry = gtk::Entry::new();
             entry.set_placeholder_text(Some("Text to insert"));
             entry.set_activates_default(false);
@@ -230,19 +267,29 @@ impl Review {
             } else {
                 entry.grab_focus();
             }
-            (field, entry)
+            entry
         });
         dialog.set_default_response(gtk::ResponseType::Cancel);
         let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
-        let approved = accepted.then(|| match input {
-            Some((field, entry)) => Approved::Type(field, entry.text().to_string()),
-            None => Approved::Click,
+        let approved = accepted.then(|| match (field, entry) {
+            (Some(field), Some(entry)) => Approved::Type(field, entry.text().to_string()),
+            (Some(field), None) => Approved::Enter(field),
+            (None, _) => Approved::Click,
         });
         dialog.close();
         if let Some(display) = gdk::Display::default() {
             display.sync();
         }
         Ok(approved)
+    }
+}
+
+pub(crate) fn step_outcome(result: &Result<bool, &str>) -> StepOutcome {
+    match result {
+        Ok(true) => StepOutcome::Executed,
+        Ok(false) => StepOutcome::Declined,
+        Err(FAILED | TYPING_UNVERIFIED | ENTER_FAILED) => StepOutcome::Unverified,
+        Err(_) => StepOutcome::Stale,
     }
 }
 
@@ -267,42 +314,109 @@ pub fn review_input(window: Window, id: String, action: InputAction) -> Result<b
                 .ok_or(STALE)?,
         )
     };
+    let report = review.report.take();
+    let result = window.state::<LiveScreen>().during_input(
+        || run_review(&window, &clicks, turn, review, action),
+        |result| {
+            matches!(
+                step_outcome(result),
+                StepOutcome::Executed | StepOutcome::Unverified
+            )
+        },
+    );
+    if let Some(report) = report {
+        let _ = report.send(step_outcome(&result));
+    }
+    result
+}
+
+fn run_review(
+    window: &Window,
+    clicks: &Clicks,
+    turn: u32,
+    mut review: Review,
+    action: InputAction,
+) -> Result<bool, &'static str> {
     desktop_overlay::dismiss();
     let parent = window.gtk_window().map_err(|_| STALE)?;
-    if !review.valid(&window, &parent) {
+    if !review.valid(window, &parent) {
         return Err(STALE);
     }
-    let live = window.state::<LiveScreen>();
-    let Some(approved) = live.during_input(|| review.approve(&parent, action))? else {
+    let Some(approved) = review.approve(&parent, action)? else {
         review.target.confirmation.cancel(review.target.id);
         return Ok(false);
     };
-    let current = || review.valid(&window, &parent) && clicks.0.lock().unwrap().turn == Some(turn);
+    let current = || review.valid(window, &parent) && clicks.0.lock().unwrap().turn == Some(turn);
     if !current() {
         return Err(STALE);
     }
-    if let Approved::Type(field, text) = approved {
-        let owner = review
-            .target
-            .field_owner(parent.scale_factor())
-            .ok_or(STALE)?;
-        field
-            .insert(&owner, review.target.position, &text, || {
-                current() && review.target.unchanged()
-            })
-            .map_err(|error| match error {
-                InsertError::Changed => STALE,
-                InsertError::Unverified => "Could not verify typing. Check the field.",
-            })?;
-        return Ok(true);
+    let position = review.target.position;
+    match approved {
+        Approved::Type(field, text) => {
+            let owner = review
+                .target
+                .field_owner(parent.scale_factor())
+                .ok_or(STALE)?;
+            field
+                .insert(&owner, position, &text, || {
+                    current() && review.target.unchanged()
+                })
+                .map_err(|error| match error {
+                    InsertError::Changed => STALE,
+                    InsertError::Unverified => TYPING_UNVERIFIED,
+                })?;
+        }
+        Approved::Enter(field) => {
+            let owner = review
+                .target
+                .field_owner(parent.scale_factor())
+                .ok_or(STALE)?;
+            if !field.unchanged(&owner, position) {
+                return Err(STALE);
+            }
+            let target = &mut review.target;
+            target
+                .executor
+                .press_enter(&mut target.confirmation, target.id, || {
+                    field.focused(&owner, position)
+                })
+                .map_err(|error| match error {
+                    EnterError::Stale => STALE,
+                    EnterError::Click => FAILED,
+                    EnterError::Key => ENTER_FAILED,
+                })?;
+        }
+        Approved::Click => {
+            let target = &mut review.target;
+            target
+                .executor
+                .execute(&mut target.confirmation, target.id)
+                .map_err(|error| match error {
+                    ConfirmError::ExecutionFailed(()) => FAILED,
+                    _ => STALE,
+                })?;
+        }
     }
-    let mut target = review.target;
-    target
-        .executor
-        .execute(&mut target.confirmation, target.id)
-        .map_err(|error| match error {
-            ConfirmError::ExecutionFailed(()) => FAILED,
-            _ => STALE,
-        })?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_review_result_maps_to_the_checked_step_outcome() {
+        assert_eq!(step_outcome(&Ok(true)), StepOutcome::Executed);
+        assert_eq!(step_outcome(&Ok(false)), StepOutcome::Declined);
+        for error in [FAILED, TYPING_UNVERIFIED, ENTER_FAILED] {
+            assert_eq!(
+                step_outcome(&Err(error)),
+                StepOutcome::Unverified,
+                "{error}"
+            );
+        }
+        for error in [STALE, NO_FIELD, ONE_LINE, "Unexpected"] {
+            assert_eq!(step_outcome(&Err(error)), StepOutcome::Stale, "{error}");
+        }
+    }
 }

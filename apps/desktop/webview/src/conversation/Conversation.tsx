@@ -73,6 +73,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
         onDelta(result.text);
         return;
       }
+      if (result.kind === "working" || result.kind === "step") return;
       onDelta(null);
       active.current = null;
       setPending(false);
@@ -85,7 +86,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
           usedScreen: result.used_screen,
           marker: result.marker,
           clickId: result.click_id,
-          proposal: result.proposal,
+          proposal: null,
         });
       }
     });

@@ -14,6 +14,7 @@ const TEXT: &str = "org.a11y.atspi.Text";
 const SELECTION: &str = "org.a11y.atspi.Selection";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const DBUS: &str = "org.freedesktop.DBus";
+const FOCUSED: u32 = 1 << 12;
 type Object = (String, ObjectPath);
 pub(crate) type Bounds = (i32, i32, i32, i32);
 
@@ -30,6 +31,7 @@ struct Field {
     bounds: Bounds,
     caret: i32,
     length: i32,
+    single_line: bool,
 }
 
 pub(crate) enum InsertError {
@@ -89,6 +91,27 @@ impl Destination {
         .ok()?;
         let field = resolve(&bus, &owner, point)?;
         Some(Self { bus, owner, field })
+    }
+
+    pub fn single_line(&self) -> bool {
+        self.field.single_line
+    }
+
+    pub fn unchanged(&self, owner: &Owner, point: (i32, i32)) -> bool {
+        self.located(owner, point).is_some()
+    }
+
+    pub fn focused(&self, owner: &Owner, point: (i32, i32)) -> bool {
+        self.located(owner, point)
+            .is_some_and(|state| state & FOCUSED != 0)
+    }
+
+    fn located(&self, owner: &Owner, point: (i32, i32)) -> Option<u32> {
+        if owner != &self.owner {
+            return None;
+        }
+        let (object, bounds, state) = locate(&self.bus, owner, point)?;
+        (object == self.field.object && bounds == self.field.bounds).then_some(state)
     }
 
     pub fn insert(
@@ -188,6 +211,34 @@ fn selected_page(bus: &DBusConnection, name: &str, path: &str) -> Option<Object>
 }
 
 fn resolve(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Field> {
+    let (object, bounds, state) = locate(bus, owner, point)?;
+    let (name, path) = &object;
+    if call::<i32>(bus, name, path, TEXT, "GetNSelections", None)? != 0 {
+        return None;
+    }
+    let read = |property: &str| {
+        call::<Variant>(
+            bus,
+            name,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some((TEXT, property).to_variant()),
+        )?
+        .get::<i32>()
+    };
+    let caret = read("CaretOffset")?;
+    let length = read("CharacterCount")?;
+    (0..=length).contains(&caret).then_some(Field {
+        object,
+        bounds,
+        caret,
+        length,
+        single_line: single_line(state),
+    })
+}
+
+fn locate(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<(Object, Bounds, u32)> {
     let deadline = Instant::now() + Duration::from_millis(750);
     let mut object = matching_window(bus, owner, deadline)?;
     for _ in 0..32 {
@@ -232,7 +283,11 @@ fn bounds(bus: &DBusConnection, object: &Object) -> Option<Bounds> {
     )
 }
 
-fn inspect(bus: &DBusConnection, object: Object, (x, y): (i32, i32)) -> Option<Field> {
+fn inspect(
+    bus: &DBusConnection,
+    object: Object,
+    (x, y): (i32, i32),
+) -> Option<(Object, Bounds, u32)> {
     let (name, path) = &object;
     let role: String = call(bus, name, path, ACCESSIBLE, "GetRoleName", None)?;
     let states: Vec<u32> = call(bus, name, path, ACCESSIBLE, "GetState", None)?;
@@ -240,29 +295,16 @@ fn inspect(bus: &DBusConnection, object: Object, (x, y): (i32, i32)) -> Option<F
     if !editable(&role, &states)
         || !(left..left.checked_add(width)?).contains(&x)
         || !(top..top.checked_add(height)?).contains(&y)
-        || call::<i32>(bus, name, path, TEXT, "GetNSelections", None)? != 0
     {
         return None;
     }
-    let read = |property: &str| {
-        call::<Variant>(
-            bus,
-            name,
-            path,
-            "org.freedesktop.DBus.Properties",
-            "Get",
-            Some((TEXT, property).to_variant()),
-        )?
-        .get::<i32>()
-    };
-    let caret = read("CaretOffset")?;
-    let length = read("CharacterCount")?;
-    (0..=length).contains(&caret).then_some(Field {
-        object,
-        bounds: (left, top, width, height),
-        caret,
-        length,
-    })
+    Some((object, (left, top, width, height), *states.first()?))
+}
+
+fn single_line(state: u32) -> bool {
+    const MULTI_LINE: u32 = 1 << 17;
+    const SINGLE_LINE: u32 = 1 << 26;
+    state & (SINGLE_LINE | MULTI_LINE) == SINGLE_LINE
 }
 
 fn editable(role: &str, states: &[u32]) -> bool {
@@ -299,6 +341,7 @@ mod tests {
             bounds: (20, 10, 300, 40),
             caret: 3,
             length: 5,
+            single_line: true,
         };
         let approved = field();
         let text = "hé";
@@ -316,6 +359,10 @@ mod tests {
             },
             Field {
                 bounds: (20, 11, 300, 40),
+                ..field()
+            },
+            Field {
+                single_line: false,
                 ..field()
             },
             Field {
@@ -346,5 +393,17 @@ mod tests {
         assert!(!editable("entry", &[entry | (1 << 6), 0]));
         assert!(!editable("entry", &[entry, 1 << 11]));
         assert!(!editable("entry", &[entry]));
+    }
+
+    #[test]
+    fn enter_needs_a_field_marked_single_line_and_not_multi_line() {
+        let entry = 1_191_184_768;
+        let single = 1 << 26;
+        let multi = 1 << 17;
+        assert!(single_line(entry));
+        assert!(single_line(single | FOCUSED));
+        assert!(!single_line(entry & !single));
+        assert!(!single_line(entry | multi));
+        assert!(!single_line((entry & !single) | multi));
     }
 }

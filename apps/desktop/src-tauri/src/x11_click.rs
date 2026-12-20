@@ -17,9 +17,9 @@ use x11rb::{
 };
 
 pub(crate) struct X11Click {
-    connection: RustConnection,
+    pub(super) connection: RustConnection,
     index: usize,
-    root: u32,
+    pub(super) root: u32,
     patch: ClickPatch,
 }
 
@@ -119,7 +119,7 @@ impl X11Click {
     }
 
     pub fn execute(
-        mut self,
+        &mut self,
         approval: &mut ClickConfirmation,
         id: ProposalId,
     ) -> Result<(), ConfirmError<()>> {
@@ -128,13 +128,13 @@ impl X11Click {
             .ok()
             .and_then(|cookie| cookie.check().ok())
             .ok_or(ConfirmError::ExecutionFailed(()))?;
-        let result = approval.confirm(id, &mut self);
+        let result = approval.confirm(id, self);
         let _ = self.connection.ungrab_server();
         let _ = self.connection.flush();
         result
     }
 
-    fn pointer(&self) -> Option<DesktopPoint> {
+    pub(super) fn pointer(&self) -> Option<DesktopPoint> {
         let state = self
             .connection
             .query_pointer(self.root)

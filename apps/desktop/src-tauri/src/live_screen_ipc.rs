@@ -120,7 +120,7 @@ async fn sample(
 
 #[tauri::command]
 pub fn stop_live(live: tauri::State<'_, LiveScreen>, clicks: tauri::State<'_, Clicks>, id: u32) {
-    clicks.clear();
     live.stop(Some(id));
+    clicks.clear();
     desktop_overlay::dismiss();
 }
