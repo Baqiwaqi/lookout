@@ -17,6 +17,7 @@ edition = "2024"
 
 [workspace.lints.clippy]
 as_conversions = "deny"
+too_many_lines = "deny"
 
 [workspace.dependencies]
 lookout-assistant = { path = "crates/assistant" }
