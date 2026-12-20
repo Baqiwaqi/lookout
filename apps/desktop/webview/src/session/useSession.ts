@@ -86,8 +86,9 @@ export function useSession() {
     });
   }
 
+  const info = useAgent();
   const { live, starting, notice } = state;
-  return { agent: useAgent(), live, starting, notice, start, end };
+  return { agent: info, local: info?.local === true, live, starting, notice, start, end };
 }
 
 export type Session = Readonly<ReturnType<typeof useSession>>;

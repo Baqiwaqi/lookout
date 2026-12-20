@@ -12,7 +12,6 @@ export function Lookout() {
   const session = useSession();
   const library = useSpeechModels();
   const view = useWindowView();
-  const canDictate = Boolean(library.settings?.selected) || library.settings?.external === true;
 
   return (
     <main className={view.expanded ? "expanded" : "compact"}>
@@ -22,8 +21,8 @@ export function Lookout() {
         <Conversation
           key={session.live.id}
           session={session.live.id}
-          local={session.agent?.local === true}
-          canDictate={canDictate}
+          local={session.local}
+          canDictate={library.canDictate}
           notice={session.notice?.text ?? ""}
           expanded={view.expanded}
           showReply={!view.settings}

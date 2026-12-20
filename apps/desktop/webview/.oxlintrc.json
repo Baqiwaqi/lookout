@@ -13,20 +13,42 @@
   "rules": {
     "no-inline-comments": "off",
     "lookout/no-comments": "error",
-    "lookout/webview-imports": "error"
+    "lookout/webview-imports": "error",
+    "max-lines-per-function": [
+      "error",
+      {
+        "max": 40,
+        "skipBlankLines": true,
+        "skipComments": true
+      }
+    ],
+    "max-lines": [
+      "error",
+      {
+        "max": 150,
+        "skipBlankLines": true,
+        "skipComments": true
+      }
+    ]
   },
   "overrides": [
     {
       "files": ["tools/webview-imports.ts"],
-      "rules": { "typescript/prefer-readonly-parameter-types": "off" }
+      "rules": {
+        "typescript/prefer-readonly-parameter-types": "off"
+      }
     },
     {
       "files": ["tests/**"],
-      "rules": { "lookout/webview-imports": "off" }
+      "rules": {
+        "lookout/webview-imports": "off"
+      }
     },
     {
-      "files": ["tools/webview-imports.ts", "tools/oxlint.ts", "tools/oxlint.test.ts"],
-      "rules": { "lookout/webview-imports": "off" }
+      "files": ["tools/**"],
+      "rules": {
+        "lookout/webview-imports": "off"
+      }
     }
   ]
 }
