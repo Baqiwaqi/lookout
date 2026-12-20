@@ -33,7 +33,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
         .manage(Conversation::default())
-        .manage(Clicks::default())
+        .manage(<Clicks>::default())
         .manage(<LiveScreen>::default())
         .on_page_load(|webview, _| {
             webview.state::<LiveScreen>().stop(None);

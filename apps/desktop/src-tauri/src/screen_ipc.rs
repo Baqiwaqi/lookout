@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{Manager, UserAttentionType, Window, ipc::Channel};
+use tauri::{Manager, Window, ipc::Channel};
 use tokio::sync::{oneshot, watch};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -88,14 +88,6 @@ impl DesktopScreen {
         }
     }
 
-    fn request_attention_if_unfocused(&self) {
-        if !self.window.is_focused().unwrap_or(false) {
-            let _ = self
-                .window
-                .request_user_attention(Some(UserAttentionType::Informational));
-        }
-    }
-
     async fn await_review(&self, result: oneshot::Receiver<StepOutcome>) -> StepOutcome {
         let mut abandon = Abandon {
             window: self.window.clone(),
@@ -160,7 +152,6 @@ impl Screen for DesktopScreen {
             click_id,
             proposal: action,
         });
-        self.request_attention_if_unfocused();
         if !offered {
             return StepOutcome::Stale;
         }

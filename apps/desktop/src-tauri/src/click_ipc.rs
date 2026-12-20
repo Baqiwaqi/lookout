@@ -16,6 +16,8 @@ use gtk::{
 use lookout::{Input, StepOutcome, plain_line};
 use lookout_observation::DesktopCapture;
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -23,6 +25,7 @@ use tauri::{Manager, Window};
 use tokio::sync::oneshot;
 
 const LIFETIME: Duration = Duration::from_secs(30);
+const ARM_DELAY: Duration = Duration::from_millis(600);
 const STALE: &str = "Target changed or expired. Ask again.";
 const FAILED: &str = "Could not verify the action. Check the target.";
 const NO_FIELD: &str = "No accessible text field here. Ask again.";
@@ -51,10 +54,15 @@ impl From<&Input> for InputAction {
     }
 }
 
-#[derive(Default)]
-pub struct Clicks(Arc<Mutex<Slot>>);
+pub struct Clicks<T = Target>(Arc<Mutex<Slot<T>>>);
 
-impl Clicks {
+impl<T> Default for Clicks<T> {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Slot::default())))
+    }
+}
+
+impl<T> Clicks<T> {
     pub fn clear(&self) {
         *self.0.lock().unwrap() = Slot::default();
     }
@@ -66,15 +74,26 @@ impl Clicks {
         };
     }
 
+    pub(crate) fn abandon(&self, turn: u32) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        if slot.turn != Some(turn) {
+            return false;
+        }
+        *slot = Slot::default();
+        true
+    }
+}
+
+impl<T: Proposed + Send + 'static> Clicks<T> {
     pub(crate) fn offer(
         &self,
         turn: u32,
-        target: Target,
+        target: T,
         preview: &str,
         proposal: Option<Input>,
         report: Option<oneshot::Sender<StepOutcome>>,
     ) -> Option<String> {
-        let id = target.id;
+        let id = target.id();
         let mut slot = self.0.lock().unwrap();
         if slot.turn != Some(turn) {
             return None;
@@ -90,15 +109,6 @@ impl Clicks {
         Some(id.token())
     }
 
-    pub(crate) fn abandon(&self, turn: u32) -> bool {
-        let mut slot = self.0.lock().unwrap();
-        if slot.turn != Some(turn) {
-            return false;
-        }
-        *slot = Slot::default();
-        true
-    }
-
     fn decline_after_lifetime(&self, id: ProposalId) {
         let state = self.0.clone();
         glib::timeout_add_once(LIFETIME, move || {
@@ -106,14 +116,14 @@ impl Clicks {
                 .lock()
                 .unwrap()
                 .review
-                .take_if(|review| review.target.id == id);
+                .take_if(|review| review.target.id() == id);
             if let Some(report) = expired.and_then(|review| review.report) {
                 let _ = report.send(StepOutcome::Declined);
             }
         });
     }
 
-    fn take_review(&self, id: &str, action: InputAction) -> Result<(u32, Review), &'static str> {
+    fn take_review(&self, id: &str, action: InputAction) -> Result<(u32, Review<T>), &'static str> {
         let mut slot = self.0.lock().unwrap();
         let turn = slot.turn.ok_or(STALE)?;
         let review = slot
@@ -124,7 +134,11 @@ impl Clicks {
     }
 }
 
-pub(crate) struct Target {
+pub trait Proposed {
+    fn id(&self) -> ProposalId;
+}
+
+pub struct Target {
     id: ProposalId,
     confirmation: ClickConfirmation,
     executor: X11Click,
@@ -177,32 +191,52 @@ impl Target {
     }
 }
 
-#[derive(Default)]
-struct Slot {
-    turn: Option<u32>,
-    review: Option<Review>,
+impl Proposed for Target {
+    fn id(&self) -> ProposalId {
+        self.id
+    }
 }
 
-struct Review {
-    target: Target,
+struct Slot<T> {
+    turn: Option<u32>,
+    review: Option<Review<T>>,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            turn: None,
+            review: None,
+        }
+    }
+}
+
+struct Review<T = Target> {
+    target: T,
     preview: String,
     proposal: Option<Input>,
     expires: Instant,
     report: Option<oneshot::Sender<StepOutcome>>,
 }
 
-impl Review {
+impl<T: Proposed> Review<T> {
     fn answers(&self, id: &str, action: InputAction) -> bool {
-        self.target.id.token() == id
+        self.target.id().token() == id
             && self
                 .proposal
                 .as_ref()
                 .is_none_or(|input| InputAction::from(input) == action)
     }
 
+    fn unexpired(&self, now: Instant) -> bool {
+        now < self.expires
+    }
+}
+
+impl Review {
     fn valid(&self, window: &Window, parent: &gtk::ApplicationWindow) -> bool {
         let now = Instant::now();
-        now < self.expires
+        self.unexpired(now)
             && parent.is_mapped()
             && Layout::current().as_ref() == Some(&self.target.layout)
             && !desktop_overlay::covers_target(
@@ -226,11 +260,13 @@ impl Review {
         let (title, help, button) = wording(action, matches!(spot, Spot::Keyboard));
         let dialog = question_dialog(parent, title, help, &pixels);
         let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
+        let confirm = ActionButton::new(dialog.add_button(button, gtk::ResponseType::Accept));
         let text =
-            (action == InputAction::Type).then(|| self.text_input(&dialog, &cancel, confirm));
+            (action == InputAction::Type).then(|| self.text_input(&dialog, &cancel, &confirm));
+        confirm.arm_when_shown(&dialog, text.clone());
         dialog.set_default_response(gtk::ResponseType::Cancel);
-        let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
+        let accepted =
+            run_above_others(&dialog) == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
         let approved = accepted.then(|| Approved::from_review(spot, text.map(Text::value)));
         close_and_sync(&dialog);
         Ok(approved)
@@ -276,11 +312,11 @@ impl Review {
         &self,
         dialog: &gtk::MessageDialog,
         cancel: &gtk::Widget,
-        confirm: gtk::Widget,
+        confirm: &ActionButton,
     ) -> Text {
         match proposed_text(self.proposal.as_ref()) {
-            Some(value) => show_proposed_text(dialog, cancel, &confirm, value),
-            None => add_text_entry(dialog, confirm),
+            Some(value) => show_proposed_text(dialog, cancel, value),
+            None => add_text_entry(dialog, confirm.clone()),
         }
     }
 
@@ -416,6 +452,7 @@ impl Approved {
     }
 }
 
+#[derive(Clone)]
 enum Text {
     Proposed(String),
     Entered(gtk::Entry),
@@ -427,6 +464,47 @@ impl Text {
             Self::Proposed(value) => value,
             Self::Entered(entry) => entry.text().to_string(),
         }
+    }
+
+    fn ready(&self) -> bool {
+        match self {
+            Self::Proposed(value) => plain_line(value),
+            Self::Entered(entry) => plain_line(&entry.text()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ActionButton {
+    button: gtk::Widget,
+    armed: Rc<Cell<bool>>,
+}
+
+impl ActionButton {
+    fn new(button: gtk::Widget) -> Self {
+        button.set_sensitive(false);
+        Self {
+            button,
+            armed: Rc::default(),
+        }
+    }
+
+    fn update(&self, ready: bool) {
+        self.button.set_sensitive(self.armed.get() && ready);
+    }
+
+    fn arm_when_shown(&self, dialog: &gtk::MessageDialog, text: Option<Text>) {
+        let action = self.clone();
+        dialog.connect_map(move |_| {
+            action.armed.set(false);
+            action.update(false);
+            let action = action.clone();
+            let text = text.clone();
+            glib::timeout_add_local_once(ARM_DELAY, move || {
+                action.armed.set(true);
+                action.update(text.as_ref().is_none_or(Text::ready));
+            });
+        });
     }
 }
 
@@ -441,9 +519,6 @@ pub(crate) fn step_outcome(result: &Result<bool, &str>) -> StepOutcome {
 
 #[tauri::command]
 pub fn review_input(window: Window, id: String, action: InputAction) -> Result<bool, &'static str> {
-    if !window.is_focused().unwrap_or(false) {
-        return Err(STALE);
-    }
     let clicks = window.state::<Clicks>();
     let (turn, mut review) = clicks.take_review(&id, action)?;
     let report = review.report.take();
@@ -547,34 +622,33 @@ fn proposed_text(proposal: Option<&Input>) -> Option<&str> {
     }
 }
 
-fn show_proposed_text(
-    dialog: &gtk::MessageDialog,
-    cancel: &gtk::Widget,
-    confirm: &gtk::Widget,
-    value: &str,
-) -> Text {
+fn show_proposed_text(dialog: &gtk::MessageDialog, cancel: &gtk::Widget, value: &str) -> Text {
     let label = gtk::Label::new(Some(value));
     label.set_line_wrap(true);
     label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
     label.set_selectable(true);
     label.set_xalign(0.0);
-    confirm.set_sensitive(plain_line(value));
     dialog.content_area().pack_start(&label, false, false, 10);
     label.show();
     cancel.grab_focus();
     Text::Proposed(value.to_owned())
 }
 
-fn add_text_entry(dialog: &gtk::MessageDialog, confirm: gtk::Widget) -> Text {
+fn add_text_entry(dialog: &gtk::MessageDialog, confirm: ActionButton) -> Text {
     let entry = gtk::Entry::new();
     entry.set_placeholder_text(Some("Text to insert"));
     entry.set_activates_default(false);
-    confirm.set_sensitive(false);
-    entry.connect_changed(move |entry| confirm.set_sensitive(plain_line(&entry.text())));
+    entry.connect_changed(move |entry| confirm.update(plain_line(&entry.text())));
     dialog.content_area().pack_start(&entry, false, false, 10);
     entry.show();
     entry.grab_focus();
     Text::Entered(entry)
+}
+
+fn run_above_others(dialog: &gtk::MessageDialog) -> gtk::ResponseType {
+    dialog.set_keep_above(true);
+    dialog.present();
+    dialog.run()
 }
 
 fn close_and_sync(dialog: &gtk::MessageDialog) {
@@ -596,6 +670,65 @@ fn key_failure(error: KeyError, keys_not_sent: &'static str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::click_confirmation::{Control, DesktopPoint};
+
+    impl Proposed for ProposalId {
+        fn id(&self) -> ProposalId {
+            *self
+        }
+    }
+
+    fn proposal() -> ProposalId {
+        let control = Control {
+            window_id: 7,
+            control_id: "search".into(),
+        };
+        ClickConfirmation::default()
+            .propose(control, DesktopPoint { x: 4, y: 5 })
+            .unwrap()
+    }
+
+    #[test]
+    fn only_the_current_turn_can_offer_a_review() {
+        let clicks = Clicks::<ProposalId>::default();
+        assert!(clicks.offer(1, proposal(), "png", None, None).is_none());
+        clicks.begin(1);
+        assert!(clicks.offer(2, proposal(), "png", None, None).is_none());
+        let id = clicks.offer(1, proposal(), "png", None, None).unwrap();
+        assert!(!clicks.abandon(2));
+        assert!(clicks.abandon(1));
+        assert!(clicks.take_review(&id, InputAction::Click).is_err());
+    }
+
+    #[test]
+    fn a_review_answers_once_for_its_proposal_and_action() {
+        let clicks = Clicks::<ProposalId>::default();
+        clicks.begin(3);
+        let id = clicks
+            .offer(3, proposal(), "png", Some(Input::Enter), None)
+            .unwrap();
+        assert!(clicks.take_review(&id, InputAction::Click).is_err());
+        assert!(
+            clicks
+                .take_review(&proposal().token(), InputAction::Enter)
+                .is_err()
+        );
+        let (turn, review) = clicks.take_review(&id, InputAction::Enter).unwrap();
+        assert_eq!(turn, 3);
+        assert_eq!(review.target.token(), id);
+        assert!(clicks.take_review(&id, InputAction::Enter).is_err());
+    }
+
+    #[test]
+    fn a_review_expires_after_its_lifetime() {
+        let clicks = Clicks::<ProposalId>::default();
+        clicks.begin(1);
+        let offered = Instant::now();
+        let id = clicks.offer(1, proposal(), "png", None, None).unwrap();
+        let (_, review) = clicks.take_review(&id, InputAction::Type).unwrap();
+        assert!(review.unexpired(offered + LIFETIME - Duration::from_millis(1)));
+        assert!(!review.unexpired(Instant::now() + LIFETIME));
+    }
 
     #[test]
     fn only_a_proposed_type_step_fixes_the_text() {
