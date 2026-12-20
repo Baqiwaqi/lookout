@@ -110,18 +110,6 @@ function endingText(answer: Answer) {
   return endings[answer.ending](answer.completed);
 }
 
-type Child = {
-  readonly parentElement: {
-    readonly scrollHeight: number;
-    readonly scrollTo: (left: number, top: number) => void;
-  } | null;
-};
-
-function toBottom(node: Child | null) {
-  const box = node?.parentElement;
-  box?.scrollTo(0, box.scrollHeight);
-}
-
 function stepResult(step: TaskStep, review: Review) {
   if (step.clickId === null) return "Not available. It needs a visible target on X11.";
   return review.message(step.clickId);
@@ -150,8 +138,6 @@ function Steps({
   );
 }
 
-type Loaded = { readonly currentTarget: Child };
-
 function Buttons({ answer, review }: { readonly answer: Answer; readonly review: Review }) {
   if (answer.marker === null || answer.clickId === null) return null;
   return <InputActions id={answer.clickId} proposal={answer.proposal} review={review} />;
@@ -170,7 +156,7 @@ function Latest({
   const ended = endingText(answer);
   if (current)
     return (
-      <p key={current.number} className="task-step" ref={toBottom}>
+      <p key={current.number} className="task-step">
         <Buttons answer={answer} review={review} />
         Step {current.number}: {current.text}
         {current.clickId === null && ` · ${stepResult(current, review)}`}
@@ -178,7 +164,7 @@ function Latest({
     );
   if (!ended) return null;
   return (
-    <p className="task-ending" ref={task ? toBottom : undefined}>
+    <p className="task-ending">
       {task && <Buttons answer={answer} review={review} />}
       {ended}
     </p>
@@ -199,35 +185,30 @@ export function Reply({
   const task = answer.steps.length > 0;
   const current = answer.ending === null ? answer.steps.at(-1) : undefined;
   return (
-    <output className="answer">
-      {answer.marker !== null && answer.ending !== null && (
-        <button type="button" className="dismiss" onClick={dismiss}>
-          Hide preview
-        </button>
-      )}
-      {!task && <Buttons answer={answer} review={review} />}
-      <span>
-        {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
-        {answer.question}
-      </span>
-      <Steps steps={current ? answer.steps.slice(0, -1) : answer.steps} review={review} />
-      {answer.marker !== null && (
-        <img
-          className="marker"
-          src={`data:image/png;base64,${answer.marker}`}
-          alt="The red ring marks the suggested location on the shared screenshot."
-          draggable={false}
-          onLoad={
-            task
-              ? ({ currentTarget }: Loaded) => {
-                  toBottom(currentTarget);
-                }
-              : undefined
-          }
-        />
-      )}
-      <Latest answer={answer} current={current} review={review} />
-      {answer.text}
+    <output className={task ? "answer task" : "answer"}>
+      <div>
+        {answer.marker !== null && answer.ending !== null && (
+          <button type="button" className="dismiss" onClick={dismiss}>
+            Hide preview
+          </button>
+        )}
+        {!task && <Buttons answer={answer} review={review} />}
+        <span>
+          {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
+          {answer.question}
+        </span>
+        <Steps steps={current ? answer.steps.slice(0, -1) : answer.steps} review={review} />
+        {answer.marker !== null && (
+          <img
+            className="marker"
+            src={`data:image/png;base64,${answer.marker}`}
+            alt="The red ring marks the suggested location on the shared screenshot."
+            draggable={false}
+          />
+        )}
+        <Latest answer={answer} current={current} review={review} />
+        {answer.text}
+      </div>
     </output>
   );
 }

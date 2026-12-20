@@ -196,6 +196,15 @@ textarea::placeholder {
   scrollbar-width: thin;
 }
 
+.answer.task {
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.answer.task > div {
+  margin-bottom: auto;
+}
+
 .answer span {
   display: block;
   color: var(--mint);
