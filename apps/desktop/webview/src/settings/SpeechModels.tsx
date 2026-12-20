@@ -119,7 +119,7 @@ function ModelRow({ model, library }: ModelRowProps) {
     <li>
       <div className="model-name">
         <strong>{model.name}</strong>
-        {model.id === "base" && <span>Recommended</span>}
+        {model.id === "cohere-transcribe-2.0-nano" && <span>Recommended</span>}
       </div>
       <span className="model-size">{Math.round(model.bytes / 1_000_000)} MB</span>
       {model.installed ? (

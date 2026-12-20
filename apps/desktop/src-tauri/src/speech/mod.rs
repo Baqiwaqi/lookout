@@ -3,7 +3,7 @@ mod dictation;
 pub(crate) mod download;
 mod preferences;
 mod push_to_talk;
-pub mod whisper;
+pub mod transcribe;
 
 pub use dictation::Dictation;
 pub(crate) use preferences::{Language, Preferences};

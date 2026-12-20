@@ -10,7 +10,7 @@ use tokio::{
 const TOO_LONG: &str = "Recording stopped after one minute.";
 const TOO_SHORT: &str = "Hold a little longer to speak.";
 const MICROPHONE_ERROR: &str = "Check your microphone and parec.";
-const TRANSCRIPTION_ERROR: &str = "Could not transcribe. Check the selected Whisper model.";
+const TRANSCRIPTION_ERROR: &str = "Could not transcribe. Check the selected speech model.";
 
 pub async fn dictate(
     model: &Path,
@@ -31,12 +31,12 @@ pub async fn dictate(
         .await
         .map_err(|_| TOO_LONG)??;
 
-    let mut whisper = Command::new(env::current_exe().map_err(|_| TRANSCRIPTION_ERROR)?);
-    whisper.arg("--transcribe").arg(model).arg(language.code());
+    let mut worker = Command::new(env::current_exe().map_err(|_| TRANSCRIPTION_ERROR)?);
+    worker.arg("--transcribe").arg(model).arg(language.code());
     tokio::select! {
         biased;
         _ = released.changed() => Err("Dictation cancelled."),
-        result = timeout(Duration::from_secs(60), transcribe(whisper, audio)) =>
+        result = timeout(Duration::from_secs(60), transcribe(worker, audio)) =>
             result.map_err(|_| "Transcription timed out.")?,
     }
 }
@@ -93,8 +93,8 @@ async fn read_until_released(
     }
 }
 
-async fn transcribe(mut whisper: Command, samples: Vec<u8>) -> Result<String, &'static str> {
-    let mut child = whisper
+async fn transcribe(mut worker: Command, samples: Vec<u8>) -> Result<String, &'static str> {
+    let mut child = worker
         .env_remove("LOOKOUT_API_KEY")
         .kill_on_drop(true)
         .stdin(Stdio::piped())

@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn transcribe(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let model = args.next().ok_or("Missing speech model")?;
     let language = args.next().ok_or("Missing language")?;
-    lookout_desktop::speech::whisper::transcribe(
+    lookout_desktop::speech::transcribe::transcribe(
         std::path::Path::new(&model),
         language.to_str().ok_or("Invalid language")?,
     )
