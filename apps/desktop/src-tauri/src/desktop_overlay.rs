@@ -1,3 +1,4 @@
+use crate::click_confirmation::DesktopPoint;
 use gtk::{cairo, gdk, glib, prelude::*};
 use lookout::Point;
 use std::{cell::OnceCell, f64::consts::TAU, time::Duration};
@@ -37,8 +38,8 @@ impl Layout {
     }
 
     pub fn window_bounds(&self, parent: &gtk::ApplicationWindow) -> Option<[f64; 4]> {
-        let width = f64::from(self.monitors.iter().map(|m| m.x() + m.width()).max()?);
-        let height = f64::from(self.monitors.iter().map(|m| m.y() + m.height()).max()?);
+        let (width, height) = self.extent()?;
+        let (width, height) = (f64::from(width), f64::from(height));
         let (x, y) = parent.position();
         let (w, h) = parent.size();
         Some([
@@ -49,21 +50,12 @@ impl Layout {
         ])
     }
 
-    fn dimensions(&self) -> Option<((u32, u32), (u32, u32))> {
-        let width = self.monitors.iter().map(|m| m.x() + m.width()).max()?;
-        let height = self.monitors.iter().map(|m| m.y() + m.height()).max()?;
-        let scale = u32::try_from(self.scale).ok()?;
-        let logical = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
-        let physical = (logical.0.checked_mul(scale)?, logical.1.checked_mul(scale)?);
-        Some((logical, physical))
-    }
-
     pub fn input_point(
         &self,
         size: (u32, u32),
         point: &Point,
         frame_size: (u32, u32),
-    ) -> Option<crate::click_confirmation::DesktopPoint> {
+    ) -> Option<DesktopPoint> {
         if size != self.dimensions()?.1 {
             return None;
         }
@@ -73,7 +65,7 @@ impl Layout {
         if self.scale <= 0 || (x / self.scale, y / self.scale) != logical {
             return None;
         }
-        Some(crate::click_confirmation::DesktopPoint { x, y })
+        Some(DesktopPoint { x, y })
     }
 
     pub fn locate(
@@ -95,57 +87,20 @@ impl Layout {
             })
             .then_some((x, y))
     }
-}
 
-fn map_pixel(point: u32, frame: u32, extent: u32) -> Option<i32> {
-    if point >= frame || extent == 0 {
-        return None;
+    fn dimensions(&self) -> Option<((u32, u32), (u32, u32))> {
+        let (width, height) = self.extent()?;
+        let scale = u32::try_from(self.scale).ok()?;
+        let logical = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+        let physical = (logical.0.checked_mul(scale)?, logical.1.checked_mul(scale)?);
+        Some((logical, physical))
     }
-    let center = 2 * u64::from(point) + 1;
-    i32::try_from(center * u64::from(extent) / (2 * u64::from(frame))).ok()
-}
 
-pub(crate) fn dismiss() {
-    ACTIVE.with(|active| {
-        if let Some(window) = active.upgrade() {
-            active.set(None);
-            window.hide();
-            window.close();
-        }
-    });
-}
-
-fn ring(ctx: &cairo::Context) -> Result<(), cairo::Error> {
-    let center = f64::from(SIZE / 2);
-    ctx.arc(center, center, 24.0, 0.0, TAU);
-    for (width, color) in [
-        (9.0, (0.12, 0.06, 0.08)),
-        (7.0, (1.0, 1.0, 1.0)),
-        (4.0, (1.0, 0.125, 0.25)),
-    ] {
-        ctx.set_source_rgb(color.0, color.1, color.2);
-        ctx.set_line_width(width);
-        ctx.stroke_preserve()?;
+    fn extent(&self) -> Option<(i32, i32)> {
+        let width = self.monitors.iter().map(|m| m.x() + m.width()).max()?;
+        let height = self.monitors.iter().map(|m| m.y() + m.height()).max()?;
+        Some((width, height))
     }
-    Ok(())
-}
-
-pub(crate) fn covers_target(parent: &gtk::ApplicationWindow, x: i32, y: i32) -> bool {
-    let (left, top) = parent.position();
-    let (width, height) = parent.size();
-    (left..left + width).contains(&x) && (top..top + height).contains(&y)
-}
-
-fn ring_shape() -> Option<cairo::Region> {
-    RING_SHAPE.with(|cached| {
-        cached
-            .get_or_init(|| {
-                let mask = cairo::ImageSurface::create(cairo::Format::A8, SIZE, SIZE).ok()?;
-                cairo::Context::new(&mask).and_then(|ctx| ring(&ctx)).ok()?;
-                mask.create_region()
-            })
-            .clone()
-    })
 }
 
 pub(crate) fn show(
@@ -168,6 +123,70 @@ pub(crate) fn show(
         return;
     };
     dismiss();
+    let popup = marker_window(parent, &shape, (x, y));
+    ACTIVE.with(|active| active.set(Some(&popup)));
+    if let Some(current) = check {
+        close_when_stale(&popup, current);
+    }
+    close_when_covered_or_expired(parent, popup, screen, (x, y));
+}
+
+pub(crate) fn covers_target(parent: &gtk::ApplicationWindow, x: i32, y: i32) -> bool {
+    let (left, top) = parent.position();
+    let (width, height) = parent.size();
+    (left..left + width).contains(&x) && (top..top + height).contains(&y)
+}
+
+pub(crate) fn dismiss() {
+    ACTIVE.with(|active| {
+        if let Some(window) = active.upgrade() {
+            active.set(None);
+            window.hide();
+            window.close();
+        }
+    });
+}
+
+fn map_pixel(point: u32, frame: u32, extent: u32) -> Option<i32> {
+    if point >= frame || extent == 0 {
+        return None;
+    }
+    let center = 2 * u64::from(point) + 1;
+    i32::try_from(center * u64::from(extent) / (2 * u64::from(frame))).ok()
+}
+
+fn ring_shape() -> Option<cairo::Region> {
+    RING_SHAPE.with(|cached| {
+        cached
+            .get_or_init(|| {
+                let mask = cairo::ImageSurface::create(cairo::Format::A8, SIZE, SIZE).ok()?;
+                cairo::Context::new(&mask).and_then(|ctx| ring(&ctx)).ok()?;
+                mask.create_region()
+            })
+            .clone()
+    })
+}
+
+fn ring(ctx: &cairo::Context) -> Result<(), cairo::Error> {
+    let center = f64::from(SIZE / 2);
+    ctx.arc(center, center, 24.0, 0.0, TAU);
+    for (width, color) in [
+        (9.0, (0.12, 0.06, 0.08)),
+        (7.0, (1.0, 1.0, 1.0)),
+        (4.0, (1.0, 0.125, 0.25)),
+    ] {
+        ctx.set_source_rgb(color.0, color.1, color.2);
+        ctx.set_line_width(width);
+        ctx.stroke_preserve()?;
+    }
+    Ok(())
+}
+
+fn marker_window(
+    parent: &gtk::ApplicationWindow,
+    shape: &cairo::Region,
+    (x, y): (i32, i32),
+) -> gtk::Window {
     let popup = gtk::Window::new(gtk::WindowType::Popup);
     popup.set_title("Lookout marker");
     popup.set_transient_for(Some(parent));
@@ -176,7 +195,7 @@ pub(crate) fn show(
     popup.set_accept_focus(false);
     popup.set_app_paintable(true);
     popup.set_size_request(SIZE, SIZE);
-    popup.shape_combine_region(Some(&shape));
+    popup.shape_combine_region(Some(shape));
     popup.input_shape_combine_region(Some(&cairo::Region::create()));
     popup.connect_draw(|_, ctx| {
         let _ = ring(ctx);
@@ -187,20 +206,29 @@ pub(crate) fn show(
     if let Some(display) = gdk::Display::default() {
         display.flush();
     }
-    ACTIVE.with(|active| active.set(Some(&popup)));
-    if let Some(current) = check {
-        let marker = popup.downgrade();
-        glib::timeout_add_local(Duration::from_millis(200), move || {
-            let Some(marker) = marker.upgrade().filter(|window| window.is_visible()) else {
-                return glib::ControlFlow::Break;
-            };
-            if !current() {
-                marker.close();
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-    }
+    popup
+}
+
+fn close_when_stale(popup: &gtk::Window, current: impl Fn() -> bool + 'static) {
+    let marker = popup.downgrade();
+    glib::timeout_add_local(Duration::from_millis(200), move || {
+        let Some(marker) = marker.upgrade().filter(|window| window.is_visible()) else {
+            return glib::ControlFlow::Break;
+        };
+        if !current() {
+            marker.close();
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn close_when_covered_or_expired(
+    parent: &gtk::ApplicationWindow,
+    popup: gtk::Window,
+    screen: gdk::Screen,
+    (x, y): (i32, i32),
+) {
     let on_move = parent.connect_configure_event({
         let popup = popup.clone();
         move |parent, _| {
@@ -230,6 +258,19 @@ pub(crate) fn show(
 mod tests {
     use super::*;
 
+    const STACKED_SIZE: (u32, u32) = (3840, 3960);
+    const FRAME: (u32, u32) = (1047, 1080);
+
+    fn stacked_displays() -> Layout {
+        Layout {
+            monitors: vec![
+                gdk::Rectangle::new(270, 1080, 1440, 900),
+                gdk::Rectangle::new(0, 0, 1920, 1080),
+            ],
+            scale: 2,
+        }
+    }
+
     #[test]
     fn maps_unscaled_pixels_and_rejects_empty_or_out_of_range_points() {
         assert_eq!(map_pixel(42, 640, 640), Some(42));
@@ -239,41 +280,30 @@ mod tests {
     }
 
     #[test]
-    fn maps_scaled_pixels_across_stacked_displays_and_rejects_gaps() {
-        let layout = Layout {
-            monitors: vec![
-                gdk::Rectangle::new(270, 1080, 1440, 900),
-                gdk::Rectangle::new(0, 0, 1920, 1080),
-            ],
-            scale: 2,
-        };
-        let size = (3840, 3960);
-        let frame = (1047, 1080);
+    fn maps_scaled_input_points_across_stacked_displays_and_rejects_gaps() {
+        let layout = stacked_displays();
         let point = Point { x: 523, y: 540 };
-        let physical = layout.input_point(size, &point, frame).unwrap();
+        let physical = layout.input_point(STACKED_SIZE, &point, FRAME).unwrap();
         assert_eq!((physical.x, physical.y), (1920, 1981));
-        assert!(layout.input_point((1920, 1980), &point, frame).is_none());
+        assert!(layout.input_point((1920, 1980), &point, FRAME).is_none());
         assert!(
             layout
-                .input_point(size, &Point { x: 0, y: 1079 }, frame)
+                .input_point(STACKED_SIZE, &Point { x: 0, y: 1079 }, FRAME)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn locates_logical_positions_across_stacked_displays_and_rejects_gaps() {
+        let layout = stacked_displays();
+        let locate = |x, y| layout.locate(STACKED_SIZE, &Point { x, y }, FRAME);
+        assert_eq!(locate(523, 540), Some((960, 990)));
+        assert_eq!(locate(523, 1079), Some((960, 1979)));
+        assert_eq!(locate(1046, 0), Some((1919, 0)));
+        assert_eq!(locate(0, 1079), None);
+        assert_eq!(locate(1047, 0), None);
         assert_eq!(
-            layout.locate(size, &Point { x: 523, y: 540 }, frame),
-            Some((960, 990))
-        );
-        assert_eq!(
-            layout.locate(size, &Point { x: 523, y: 1079 }, frame),
-            Some((960, 1979))
-        );
-        assert_eq!(
-            layout.locate(size, &Point { x: 1046, y: 0 }, frame),
-            Some((1919, 0))
-        );
-        assert_eq!(layout.locate(size, &Point { x: 0, y: 1079 }, frame), None);
-        assert_eq!(layout.locate(size, &Point { x: 1047, y: 0 }, frame), None);
-        assert_eq!(
-            layout.locate((2880, 1800), &Point { x: 300, y: 600 }, frame),
+            layout.locate((2880, 1800), &Point { x: 300, y: 600 }, FRAME),
             None
         );
     }

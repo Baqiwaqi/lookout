@@ -62,8 +62,8 @@ impl X11Click {
     }
 
     pub fn owner(&self, control: &Control, scale: i32) -> Option<Owner> {
-        let connection = &self.connection;
-        let atom = connection
+        let atom = self
+            .connection
             .intern_atom(true, b"_NET_WM_PID")
             .ok()?
             .reply()
@@ -73,32 +73,93 @@ impl X11Click {
         let mut client = None;
         for _ in 0..32 {
             if client.is_none() {
-                let property = connection
-                    .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
-                    .ok()?
-                    .reply()
-                    .ok()?;
-                if let Some(pid) = property.value32().and_then(|mut values| values.next()) {
-                    if pid == 0 || pid == std::process::id() {
-                        return None;
-                    }
-                    client = Some((pid, window));
-                }
+                client = self.window_pid(window, atom)?.map(|pid| (pid, window));
             }
-            let parent = connection.query_tree(window).ok()?.reply().ok()?.parent;
+            let parent = self.parent(window)?;
             if parent == self.root {
-                let (pid, id) = client?;
-                let client = self.bounds(id, scale)?;
-                let frame = if id == window {
-                    client
-                } else {
-                    self.bounds(window, scale)?
-                };
-                return Some(Owner { pid, client, frame });
+                return self.owner_bounds(client?, window, scale);
             }
             window = parent;
         }
         None
+    }
+
+    pub fn execute(
+        &mut self,
+        approval: &mut ClickConfirmation,
+        id: ProposalId,
+    ) -> Result<(), ConfirmError<()>> {
+        self.while_server_grabbed(|click| approval.confirm(id, click))
+            .ok_or(ConfirmError::ExecutionFailed(()))?
+    }
+
+    pub(super) fn pointer(&self) -> Option<DesktopPoint> {
+        let state = self
+            .connection
+            .query_pointer(self.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        if !state.same_screen || !plain_click(state.mask) {
+            return None;
+        }
+        Some(DesktopPoint {
+            x: state.root_x.into(),
+            y: state.root_y.into(),
+        })
+    }
+
+    pub(super) fn parent(&self, window: u32) -> Option<u32> {
+        Some(
+            self.connection
+                .query_tree(window)
+                .ok()?
+                .reply()
+                .ok()?
+                .parent,
+        )
+    }
+
+    pub(super) fn while_server_grabbed<T>(
+        &mut self,
+        action: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        self.connection
+            .grab_server()
+            .ok()
+            .and_then(|cookie| cookie.check().ok())?;
+        let result = action(self);
+        let _ = self.connection.ungrab_server();
+        let _ = self.connection.flush();
+        Some(result)
+    }
+
+    fn window_pid(&self, window: u32, atom: u32) -> Option<Option<u32>> {
+        let property = self
+            .connection
+            .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        match property.value32().and_then(|mut values| values.next()) {
+            Some(pid) if pid == 0 || pid == std::process::id() => None,
+            pid => Some(pid),
+        }
+    }
+
+    fn owner_bounds(
+        &self,
+        (pid, client_window): (u32, u32),
+        frame_window: u32,
+        scale: i32,
+    ) -> Option<Owner> {
+        let client = self.bounds(client_window, scale)?;
+        let frame = if client_window == frame_window {
+            client
+        } else {
+            self.bounds(frame_window, scale)?
+        };
+        Some(Owner { pid, client, frame })
     }
 
     fn bounds(&self, window: u32, scale: i32) -> Option<Bounds> {
@@ -118,40 +179,18 @@ impl X11Click {
         ))
     }
 
-    pub fn execute(
-        &mut self,
-        approval: &mut ClickConfirmation,
-        id: ProposalId,
-    ) -> Result<(), ConfirmError<()>> {
-        self.connection
-            .grab_server()
-            .ok()
-            .and_then(|cookie| cookie.check().ok())
-            .ok_or(ConfirmError::ExecutionFailed(()))?;
-        let result = approval.confirm(id, self);
-        let _ = self.connection.ungrab_server();
-        let _ = self.connection.flush();
-        result
-    }
-
-    pub(super) fn pointer(&self) -> Option<DesktopPoint> {
-        let state = self
-            .connection
-            .query_pointer(self.root)
-            .ok()?
-            .reply()
-            .ok()?;
-        if !state.same_screen || !plain_click(state.mask) {
-            return None;
-        }
-        Some(DesktopPoint {
-            x: state.root_x.into(),
-            y: state.root_y.into(),
-        })
-    }
-
     fn send(&self, point: DesktopPoint) -> Option<()> {
         self.pointer()?;
+        self.pointer_free()?;
+        self.left_button_first()?;
+        self.warp_pointer(point)?;
+        if self.pointer()? != point {
+            return None;
+        }
+        self.press_and_release_left()
+    }
+
+    fn pointer_free(&self) -> Option<()> {
         let grab = self
             .connection
             .grab_pointer(
@@ -170,19 +209,15 @@ impl X11Click {
         if grab.status != GrabStatus::SUCCESS {
             return None;
         }
-        self.connection.ungrab_pointer(0u32).ok()?.check().ok()?;
-        if self
-            .connection
-            .get_pointer_mapping()
-            .ok()?
-            .reply()
-            .ok()?
-            .map
-            .first()
-            != Some(&1)
-        {
-            return None;
-        }
+        self.connection.ungrab_pointer(0u32).ok()?.check().ok()
+    }
+
+    fn left_button_first(&self) -> Option<()> {
+        let mapping = self.connection.get_pointer_mapping().ok()?.reply().ok()?;
+        (mapping.map.first() == Some(&1)).then_some(())
+    }
+
+    fn warp_pointer(&self, point: DesktopPoint) -> Option<()> {
         self.connection
             .warp_pointer(
                 0u32,
@@ -196,10 +231,10 @@ impl X11Click {
             )
             .ok()?
             .check()
-            .ok()?;
-        if self.pointer()? != point {
-            return None;
-        }
+            .ok()
+    }
+
+    fn press_and_release_left(&self) -> Option<()> {
         let button = |event| {
             self.connection
                 .xtest_fake_input(event, 1, 0, self.root, 0, 0, 0)
@@ -209,10 +244,6 @@ impl X11Click {
         press.check().ok()?;
         release.check().ok()
     }
-}
-
-fn plain_click(mask: KeyButMask) -> bool {
-    u16::from(mask) & !u16::from(KeyButMask::LOCK | KeyButMask::MOD2) == 0
 }
 
 impl ClickExecutor for X11Click {
@@ -230,9 +261,14 @@ impl ClickExecutor for X11Click {
     }
 }
 
+fn plain_click(mask: KeyButMask) -> bool {
+    u16::from(mask) & !u16::from(KeyButMask::LOCK | KeyButMask::MOD2) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn rejects_modified_clicks_and_drags() {
         assert!(plain_click(KeyButMask::default()));

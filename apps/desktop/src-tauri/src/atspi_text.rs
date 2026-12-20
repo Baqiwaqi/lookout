@@ -16,6 +16,7 @@ const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const DBUS: &str = "org.freedesktop.DBus";
 const FOCUSED: u32 = 1 << 12;
 const NULL: &str = "/org/a11y/atspi/null";
+
 type Object = (String, ObjectPath);
 pub(crate) type Bounds = (i32, i32, i32, i32);
 
@@ -24,15 +25,6 @@ pub(crate) struct Owner {
     pub pid: u32,
     pub client: Bounds,
     pub frame: Bounds,
-}
-
-#[derive(PartialEq)]
-struct Field {
-    object: Object,
-    bounds: Bounds,
-    caret: i32,
-    length: i32,
-    single_line: bool,
 }
 
 pub(crate) enum InsertError {
@@ -44,42 +36,6 @@ pub(crate) struct Destination {
     bus: DBusConnection,
     owner: Owner,
     field: Field,
-}
-
-pub(crate) enum Lookup {
-    Field(Destination),
-    Refused,
-    Unknown,
-}
-
-enum Found {
-    Editable(Object, Bounds, u32),
-    Nothing,
-}
-
-fn call<T: FromVariant>(
-    bus: &DBusConnection,
-    name: &str,
-    path: &str,
-    interface: &str,
-    method: &str,
-    args: Option<Variant>,
-) -> Option<T> {
-    let (result,) = bus
-        .call_sync(
-            Some(name),
-            path,
-            interface,
-            method,
-            args.as_ref(),
-            None,
-            gio::DBusCallFlags::NONE,
-            350,
-            None::<&gio::Cancellable>,
-        )
-        .ok()?
-        .get::<(T,)>()?;
-    Some(result)
 }
 
 impl Destination {
@@ -112,16 +68,6 @@ impl Destination {
             .is_some_and(|state| state & FOCUSED != 0)
     }
 
-    fn located(&self, owner: &Owner, point: (i32, i32)) -> Option<u32> {
-        if owner != &self.owner {
-            return None;
-        }
-        let Found::Editable(object, bounds, state) = locate(&self.bus, owner, point)? else {
-            return None;
-        };
-        (object == self.field.object && bounds == self.field.bounds).then_some(state)
-    }
-
     pub fn insert(
         self,
         owner: &Owner,
@@ -148,6 +94,46 @@ impl Destination {
             Err(InsertError::Unverified)
         }
     }
+
+    fn located(&self, owner: &Owner, point: (i32, i32)) -> Option<u32> {
+        if owner != &self.owner {
+            return None;
+        }
+        let Found::Editable(object, bounds, state) = locate(&self.bus, owner, point)? else {
+            return None;
+        };
+        (object == self.field.object && bounds == self.field.bounds).then_some(state)
+    }
+}
+
+pub(crate) enum Lookup {
+    Field(Destination),
+    Refused,
+    Unknown,
+}
+
+#[derive(PartialEq)]
+struct Field {
+    object: Object,
+    bounds: Bounds,
+    caret: i32,
+    length: i32,
+    single_line: bool,
+}
+
+impl Field {
+    fn insertion(&self, current: Option<&Self>, text: &str) -> Option<Variant> {
+        if current != Some(self) {
+            return None;
+        }
+        let bytes = i32::try_from(text.len()).ok()?;
+        Some((self.caret, text, bytes).to_variant())
+    }
+}
+
+enum Found {
+    Editable(Object, Bounds, u32),
+    Nothing,
 }
 
 fn accessibility_bus() -> Option<DBusConnection> {
@@ -170,14 +156,56 @@ fn accessibility_bus() -> Option<DBusConnection> {
     .ok()
 }
 
-impl Field {
-    fn insertion(&self, current: Option<&Self>, text: &str) -> Option<Variant> {
-        if current != Some(self) {
+fn call<T: FromVariant>(
+    bus: &DBusConnection,
+    name: &str,
+    path: &str,
+    interface: &str,
+    method: &str,
+    args: Option<Variant>,
+) -> Option<T> {
+    let (result,) = bus
+        .call_sync(
+            Some(name),
+            path,
+            interface,
+            method,
+            args.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            350,
+            None::<&gio::Cancellable>,
+        )
+        .ok()?
+        .get::<(T,)>()?;
+    Some(result)
+}
+
+fn locate(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Found> {
+    let deadline = Instant::now() + Duration::from_millis(750);
+    let Some(mut object) = matching_window(bus, owner, deadline)? else {
+        return Some(Found::Nothing);
+    };
+    for depth in 0..32 {
+        if Instant::now() > deadline {
             return None;
         }
-        let bytes = i32::try_from(text.len()).ok()?;
-        Some((self.caret, text, bytes).to_variant())
+        let (name, path) = &object;
+        let interfaces: Vec<String> = call(bus, name, path, ACCESSIBLE, "GetInterfaces", None)?;
+        if interfaces.iter().any(|i| i == EDITABLE) {
+            return inspect(bus, object, point)
+                .map(|(object, bounds, state)| Found::Editable(object, bounds, state));
+        }
+        let child = child_at(bus, &object, &interfaces, point)?;
+        if depth == 0 && nothing_below(&object, &child) {
+            return Some(Found::Nothing);
+        }
+        if child.0 != *name || child == object {
+            return None;
+        }
+        object = child;
     }
+    None
 }
 
 fn matching_window(
@@ -202,14 +230,7 @@ fn matching_window(
         if !name.starts_with(':') {
             continue;
         }
-        let pid = call::<u32>(
-            bus,
-            DBUS,
-            "/org/freedesktop/DBus",
-            DBUS,
-            "GetConnectionUnixProcessID",
-            Some((&name,).to_variant()),
-        );
+        let pid = connection_pid(bus, &name);
         seen |= pid.is_none_or(|pid| pid == owner.pid);
         if pid != Some(owner.pid) {
             continue;
@@ -219,113 +240,35 @@ fn matching_window(
             if window.0 != name || Instant::now() > deadline {
                 return None;
             }
-            if [owner.client, owner.frame].contains(&bounds(bus, &window)?)
-                && matched.replace(window).is_some()
-            {
+            if frames_owner(bus, owner, &window)? && matched.replace(window).is_some() {
                 return None;
             }
         }
     }
+    only_match(matched, seen)
+}
+
+fn connection_pid(bus: &DBusConnection, name: &str) -> Option<u32> {
+    call::<u32>(
+        bus,
+        DBUS,
+        "/org/freedesktop/DBus",
+        DBUS,
+        "GetConnectionUnixProcessID",
+        Some((name,).to_variant()),
+    )
+}
+
+fn frames_owner(bus: &DBusConnection, owner: &Owner, window: &Object) -> Option<bool> {
+    Some([owner.client, owner.frame].contains(&bounds(bus, window)?))
+}
+
+fn only_match(matched: Option<Object>, seen: bool) -> Option<Option<Object>> {
     match matched {
         Some(window) => Some(Some(window)),
         None if seen => None,
         None => Some(None),
     }
-}
-
-fn selected_page(bus: &DBusConnection, name: &str, path: &str) -> Option<Object> {
-    let tab: Object = call(
-        bus,
-        name,
-        path,
-        SELECTION,
-        "GetSelectedChild",
-        Some((0i32,).to_variant()),
-    )?;
-    if tab.0 != name {
-        return None;
-    }
-    let children: Vec<Object> = call(bus, name, &tab.1, ACCESSIBLE, "GetChildren", None)?;
-    let [page] = children.try_into().ok()?;
-    Some(page)
-}
-
-fn resolve(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Field> {
-    let Found::Editable(object, bounds, state) = locate(bus, owner, point)? else {
-        return None;
-    };
-    field(bus, object, bounds, state)
-}
-
-fn field(bus: &DBusConnection, object: Object, bounds: Bounds, state: u32) -> Option<Field> {
-    let (name, path) = &object;
-    if call::<i32>(bus, name, path, TEXT, "GetNSelections", None)? != 0 {
-        return None;
-    }
-    let read = |property: &str| {
-        call::<Variant>(
-            bus,
-            name,
-            path,
-            "org.freedesktop.DBus.Properties",
-            "Get",
-            Some((TEXT, property).to_variant()),
-        )?
-        .get::<i32>()
-    };
-    let caret = read("CaretOffset")?;
-    let length = read("CharacterCount")?;
-    (0..=length).contains(&caret).then_some(Field {
-        object,
-        bounds,
-        caret,
-        length,
-        single_line: single_line(state),
-    })
-}
-
-fn locate(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Found> {
-    let deadline = Instant::now() + Duration::from_millis(750);
-    let Some(mut object) = matching_window(bus, owner, deadline)? else {
-        return Some(Found::Nothing);
-    };
-    for depth in 0..32 {
-        if Instant::now() > deadline {
-            return None;
-        }
-        let (name, path) = &object;
-        let interfaces: Vec<String> = call(bus, name, path, ACCESSIBLE, "GetInterfaces", None)?;
-        if interfaces.iter().any(|i| i == EDITABLE) {
-            return inspect(bus, object, point)
-                .map(|(object, bounds, state)| Found::Editable(object, bounds, state));
-        }
-        let child: Object = if interfaces.iter().any(|i| i == SELECTION)
-            && call::<String>(bus, name, path, ACCESSIBLE, "GetRoleName", None)? == "page tab list"
-        {
-            selected_page(bus, name, path)?
-        } else {
-            call(
-                bus,
-                name,
-                path,
-                COMPONENT,
-                "GetAccessibleAtPoint",
-                Some((point.0, point.1, 0u32).to_variant()),
-            )?
-        };
-        if depth == 0 && nothing_below(&object, &child) {
-            return Some(Found::Nothing);
-        }
-        if child.0 != *name || child == object {
-            return None;
-        }
-        object = child;
-    }
-    None
-}
-
-fn nothing_below(window: &Object, child: &Object) -> bool {
-    child.0 == window.0 && child.1.as_str() == NULL
 }
 
 fn bounds(bus: &DBusConnection, object: &Object) -> Option<Bounds> {
@@ -357,12 +300,6 @@ fn inspect(
     Some((object, (left, top, width, height), *states.first()?))
 }
 
-fn single_line(state: u32) -> bool {
-    const MULTI_LINE: u32 = 1 << 17;
-    const SINGLE_LINE: u32 = 1 << 26;
-    state & (SINGLE_LINE | MULTI_LINE) == SINGLE_LINE
-}
-
 fn editable(role: &str, states: &[u32]) -> bool {
     const EDITABLE: u32 = 1 << 7;
     const ENABLED: u32 = 1 << 8;
@@ -374,6 +311,89 @@ fn editable(role: &str, states: &[u32]) -> bool {
     const READ_ONLY: u32 = 1 << (43 - 32);
     matches!(role, "text" | "entry")
         && matches!(states, [low, high, ..] if low & (REQUIRED | DEFUNCT) == REQUIRED && high & READ_ONLY == 0)
+}
+
+fn child_at(
+    bus: &DBusConnection,
+    (name, path): &Object,
+    interfaces: &[String],
+    point: (i32, i32),
+) -> Option<Object> {
+    if interfaces.iter().any(|i| i == SELECTION)
+        && call::<String>(bus, name, path, ACCESSIBLE, "GetRoleName", None)? == "page tab list"
+    {
+        selected_page(bus, name, path)
+    } else {
+        call(
+            bus,
+            name,
+            path,
+            COMPONENT,
+            "GetAccessibleAtPoint",
+            Some((point.0, point.1, 0u32).to_variant()),
+        )
+    }
+}
+
+fn selected_page(bus: &DBusConnection, name: &str, path: &str) -> Option<Object> {
+    let tab: Object = call(
+        bus,
+        name,
+        path,
+        SELECTION,
+        "GetSelectedChild",
+        Some((0i32,).to_variant()),
+    )?;
+    if tab.0 != name {
+        return None;
+    }
+    let children: Vec<Object> = call(bus, name, &tab.1, ACCESSIBLE, "GetChildren", None)?;
+    let [page] = children.try_into().ok()?;
+    Some(page)
+}
+
+fn nothing_below(window: &Object, child: &Object) -> bool {
+    child.0 == window.0 && child.1.as_str() == NULL
+}
+
+fn field(bus: &DBusConnection, object: Object, bounds: Bounds, state: u32) -> Option<Field> {
+    let (name, path) = &object;
+    if call::<i32>(bus, name, path, TEXT, "GetNSelections", None)? != 0 {
+        return None;
+    }
+    let read = |property: &str| {
+        call::<Variant>(
+            bus,
+            name,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some((TEXT, property).to_variant()),
+        )?
+        .get::<i32>()
+    };
+    let caret = read("CaretOffset")?;
+    let length = read("CharacterCount")?;
+    (0..=length).contains(&caret).then_some(Field {
+        object,
+        bounds,
+        caret,
+        length,
+        single_line: single_line(state),
+    })
+}
+
+fn single_line(state: u32) -> bool {
+    const MULTI_LINE: u32 = 1 << 17;
+    const SINGLE_LINE: u32 = 1 << 26;
+    state & (SINGLE_LINE | MULTI_LINE) == SINGLE_LINE
+}
+
+fn resolve(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Field> {
+    let Found::Editable(object, bounds, state) = locate(bus, owner, point)? else {
+        return None;
+    };
+    field(bus, object, bounds, state)
 }
 
 #[cfg(test)]

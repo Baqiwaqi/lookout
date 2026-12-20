@@ -7,7 +7,12 @@ use crate::{
     x11_click::X11Click,
     x11_keys::KeyError,
 };
-use gtk::{gdk, gdk_pixbuf::PixbufLoader, glib, prelude::*};
+use gtk::{
+    gdk,
+    gdk_pixbuf::{Pixbuf, PixbufLoader},
+    glib,
+    prelude::*,
+};
 use lookout::{Input, StepOutcome, plain_line};
 use lookout_observation::DesktopCapture;
 use std::{
@@ -46,57 +51,8 @@ impl From<&Input> for InputAction {
     }
 }
 
-enum Approved {
-    Click,
-    Type(Destination, String),
-    Enter(Destination),
-    KeyboardType(String),
-    KeyboardEnter,
-}
-
-enum Text {
-    Proposed(String),
-    Entered(gtk::Entry),
-}
-
-impl Text {
-    fn value(self) -> String {
-        match self {
-            Self::Proposed(value) => value,
-            Self::Entered(entry) => entry.text().to_string(),
-        }
-    }
-}
-
-fn proposed_text(proposal: Option<&Input>) -> Option<&str> {
-    match proposal {
-        Some(Input::Type(value)) => Some(value),
-        Some(Input::Click | Input::Enter) | None => None,
-    }
-}
-
-enum Spot {
-    Click,
-    Field(Destination),
-    Keyboard,
-}
-
 #[derive(Default)]
 pub struct Clicks(Arc<Mutex<Slot>>);
-
-#[derive(Default)]
-struct Slot {
-    turn: Option<u32>,
-    review: Option<Review>,
-}
-
-struct Review {
-    target: Target,
-    preview: String,
-    proposal: Option<Input>,
-    expires: Instant,
-    report: Option<oneshot::Sender<StepOutcome>>,
-}
 
 impl Clicks {
     pub fn clear(&self) {
@@ -130,6 +86,20 @@ impl Clicks {
             expires: Instant::now() + LIFETIME,
             report,
         });
+        self.decline_after_lifetime(id);
+        Some(id.token())
+    }
+
+    pub(crate) fn abandon(&self, turn: u32) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        if slot.turn != Some(turn) {
+            return false;
+        }
+        *slot = Slot::default();
+        true
+    }
+
+    fn decline_after_lifetime(&self, id: ProposalId) {
         let state = self.0.clone();
         glib::timeout_add_once(LIFETIME, move || {
             let expired = state
@@ -141,16 +111,16 @@ impl Clicks {
                 let _ = report.send(StepOutcome::Declined);
             }
         });
-        Some(id.token())
     }
 
-    pub(crate) fn abandon(&self, turn: u32) -> bool {
+    fn take_review(&self, id: &str, action: InputAction) -> Result<(u32, Review), &'static str> {
         let mut slot = self.0.lock().unwrap();
-        if slot.turn != Some(turn) {
-            return false;
-        }
-        *slot = Slot::default();
-        true
+        let turn = slot.turn.ok_or(STALE)?;
+        let review = slot
+            .review
+            .take_if(|review| review.answers(id, action))
+            .ok_or(STALE)?;
+        Ok((turn, review))
     }
 }
 
@@ -164,24 +134,6 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn field_owner(&self, scale: i32) -> Option<Owner> {
-        let proposal = self.confirmation.pending()?;
-        self.executor.owner(&proposal.control, scale)
-    }
-
-    fn keyboard(&self) -> bool {
-        self.confirmation
-            .pending()
-            .and_then(|proposal| u32::try_from(proposal.control.window_id).ok())
-            .is_some_and(|window| self.executor.browser(window))
-    }
-
-    fn unchanged(&self) -> bool {
-        self.confirmation.pending().is_some_and(|proposal| {
-            self.executor.control_at(proposal.point).as_ref() == Some(&proposal.control)
-        })
-    }
-
     pub(crate) fn prepare(
         layout: &Layout,
         capture: &DesktopCapture,
@@ -205,9 +157,49 @@ impl Target {
             live,
         })
     }
+
+    fn field_owner(&self, scale: i32) -> Option<Owner> {
+        let proposal = self.confirmation.pending()?;
+        self.executor.owner(&proposal.control, scale)
+    }
+
+    fn keyboard(&self) -> bool {
+        self.confirmation
+            .pending()
+            .and_then(|proposal| u32::try_from(proposal.control.window_id).ok())
+            .is_some_and(|window| self.executor.browser(window))
+    }
+
+    fn unchanged(&self) -> bool {
+        self.confirmation.pending().is_some_and(|proposal| {
+            self.executor.control_at(proposal.point).as_ref() == Some(&proposal.control)
+        })
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    turn: Option<u32>,
+    review: Option<Review>,
+}
+
+struct Review {
+    target: Target,
+    preview: String,
+    proposal: Option<Input>,
+    expires: Instant,
+    report: Option<oneshot::Sender<StepOutcome>>,
 }
 
 impl Review {
+    fn answers(&self, id: &str, action: InputAction) -> bool {
+        self.target.id.token() == id
+            && self
+                .proposal
+                .as_ref()
+                .is_none_or(|input| InputAction::from(input) == action)
+    }
+
     fn valid(&self, window: &Window, parent: &gtk::ApplicationWindow) -> bool {
         let now = Instant::now();
         now < self.expires
@@ -226,7 +218,36 @@ impl Review {
             })
     }
 
-    fn field(
+    fn approve(
+        &self,
+        parent: &gtk::ApplicationWindow,
+        action: InputAction,
+    ) -> Result<Option<Approved>, &'static str> {
+        let pixels = self.preview_pixels()?;
+        let spot = self.spot(parent, action)?;
+        let (title, help, button) = wording(action, matches!(spot, Spot::Keyboard));
+        let dialog = question_dialog(parent, title, help, &pixels);
+        let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
+        let text =
+            (action == InputAction::Type).then(|| self.text_input(&dialog, &cancel, confirm));
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
+        let approved = accepted.then(|| Approved::from_review(spot, text.map(Text::value)));
+        close_and_sync(&dialog);
+        Ok(approved)
+    }
+
+    fn preview_pixels(&self) -> Result<Pixbuf, &'static str> {
+        let loader = PixbufLoader::with_type("png").map_err(|_| FAILED)?;
+        loader
+            .write(&glib::base64_decode(&self.preview))
+            .map_err(|_| FAILED)?;
+        loader.close().map_err(|_| FAILED)?;
+        loader.pixbuf().ok_or(FAILED)
+    }
+
+    fn spot(
         &self,
         parent: &gtk::ApplicationWindow,
         action: InputAction,
@@ -253,107 +274,161 @@ impl Review {
         Ok(spot)
     }
 
+    fn text_input(
+        &self,
+        dialog: &gtk::MessageDialog,
+        cancel: &gtk::Widget,
+        confirm: gtk::Widget,
+    ) -> Text {
+        match proposed_text(self.proposal.as_ref()) {
+            Some(value) => show_proposed_text(dialog, cancel, &confirm, value),
+            None => add_text_entry(dialog, confirm),
+        }
+    }
+
+    fn perform(
+        &mut self,
+        parent: &gtk::ApplicationWindow,
+        approved: Approved,
+        current: impl Fn(&Self) -> bool,
+    ) -> Result<(), &'static str> {
+        match approved {
+            Approved::Type(field, text) => self.insert_text(parent, field, &text, current),
+            Approved::Enter(field) => self.press_enter_in_field(parent, &field),
+            Approved::KeyboardType(text) => self.type_with_keyboard(parent, &text),
+            Approved::KeyboardEnter => self.press_enter_with_keyboard(parent),
+            Approved::Click => self.click(),
+        }
+    }
+
+    fn insert_text(
+        &self,
+        parent: &gtk::ApplicationWindow,
+        field: Destination,
+        text: &str,
+        current: impl Fn(&Self) -> bool,
+    ) -> Result<(), &'static str> {
+        let owner = self
+            .target
+            .field_owner(parent.scale_factor())
+            .ok_or(STALE)?;
+        field
+            .insert(&owner, self.target.position, text, || {
+                current(self) && self.target.unchanged()
+            })
+            .map_err(|error| match error {
+                InsertError::Changed => STALE,
+                InsertError::Unverified => TYPING_UNVERIFIED,
+            })
+    }
+
+    fn press_enter_in_field(
+        &mut self,
+        parent: &gtk::ApplicationWindow,
+        field: &Destination,
+    ) -> Result<(), &'static str> {
+        let position = self.target.position;
+        let owner = self
+            .target
+            .field_owner(parent.scale_factor())
+            .ok_or(STALE)?;
+        if !field.unchanged(&owner, position) {
+            return Err(STALE);
+        }
+        let target = &mut self.target;
+        target
+            .executor
+            .press_enter(&mut target.confirmation, target.id, || {
+                field.focused(&owner, position)
+            })
+            .map_err(|error| key_failure(error, ENTER_FAILED))
+    }
+
+    fn type_with_keyboard(
+        &mut self,
+        parent: &gtk::ApplicationWindow,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        self.still_keyboard(parent, InputAction::Type)?;
+        let target = &mut self.target;
+        target
+            .executor
+            .type_text(&mut target.confirmation, target.id, text)
+            .map_err(|error| key_failure(error, KEYS_FAILED))
+    }
+
+    fn press_enter_with_keyboard(
+        &mut self,
+        parent: &gtk::ApplicationWindow,
+    ) -> Result<(), &'static str> {
+        self.still_keyboard(parent, InputAction::Enter)?;
+        let target = &mut self.target;
+        target
+            .executor
+            .press_enter(&mut target.confirmation, target.id, || true)
+            .map_err(|error| key_failure(error, ENTER_FAILED))
+    }
+
     fn still_keyboard(
         &self,
         parent: &gtk::ApplicationWindow,
         action: InputAction,
     ) -> Result<(), &'static str> {
-        match self.field(parent, action)? {
+        match self.spot(parent, action)? {
             Spot::Keyboard => Ok(()),
             Spot::Click | Spot::Field(_) => Err(STALE),
         }
     }
 
-    fn approve(
-        &self,
-        parent: &gtk::ApplicationWindow,
-        action: InputAction,
-    ) -> Result<Option<Approved>, &'static str> {
-        let loader = PixbufLoader::with_type("png").map_err(|_| FAILED)?;
-        loader
-            .write(&glib::base64_decode(&self.preview))
-            .map_err(|_| FAILED)?;
-        loader.close().map_err(|_| FAILED)?;
-        let pixels = loader.pixbuf().ok_or(FAILED)?;
-        let spot = self.field(parent, action)?;
-        let keyboard = matches!(spot, Spot::Keyboard);
-        let (title, help, button) = match action {
-            InputAction::Click => (
-                "Click the marked spot once?",
-                "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
-                "Click once",
-            ),
-            InputAction::Type if keyboard => (
-                "Type at the marked spot with the keyboard?",
-                "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and type one line with the keyboard, without pressing Enter. Cancel if the red ring is not on a text field.",
-                "Type once",
-            ),
-            InputAction::Type => (
-                "Type in the marked field?",
-                "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
-                "Type once",
-            ),
-            InputAction::Enter if keyboard => (
-                "Press Enter at the marked spot?",
-                "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and press Enter once. Enter may submit a form or send a message.",
-                "Press Enter",
-            ),
-            InputAction::Enter => (
-                "Press Enter in the marked field?",
-                "Lookout will recheck this field, click it, wait for it to take focus and press Enter once. Enter may submit a form or send a message.",
-                "Press Enter",
-            ),
-        };
-        let dialog = gtk::MessageDialog::new(
-            Some(parent),
-            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
-            gtk::MessageType::Question,
-            gtk::ButtonsType::None,
-            title,
-        );
-        dialog.format_secondary_text(Some(help));
-        let image = gtk::Image::from_pixbuf(Some(&pixels));
-        dialog.content_area().pack_start(&image, false, false, 10);
-        image.show();
-        let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        let confirm = dialog.add_button(button, gtk::ResponseType::Accept);
-        let text = (action == InputAction::Type).then(|| {
-            if let Some(value) = proposed_text(self.proposal.as_ref()) {
-                let label = gtk::Label::new(Some(value));
-                label.set_line_wrap(true);
-                label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
-                label.set_selectable(true);
-                label.set_xalign(0.0);
-                confirm.set_sensitive(plain_line(value));
-                dialog.content_area().pack_start(&label, false, false, 10);
-                label.show();
-                cancel.grab_focus();
-                return Text::Proposed(value.to_owned());
-            }
-            let entry = gtk::Entry::new();
-            entry.set_placeholder_text(Some("Text to insert"));
-            entry.set_activates_default(false);
-            confirm.set_sensitive(false);
-            entry.connect_changed(move |entry| confirm.set_sensitive(plain_line(&entry.text())));
-            dialog.content_area().pack_start(&entry, false, false, 10);
-            entry.show();
-            entry.grab_focus();
-            Text::Entered(entry)
-        });
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let accepted = dialog.run() == gtk::ResponseType::Accept && dialog.has_toplevel_focus();
-        let approved = accepted.then(|| match (spot, text.map(Text::value)) {
-            (Spot::Field(field), Some(text)) => Approved::Type(field, text),
-            (Spot::Field(field), None) => Approved::Enter(field),
-            (Spot::Keyboard, Some(text)) => Approved::KeyboardType(text),
-            (Spot::Keyboard, None) => Approved::KeyboardEnter,
-            (Spot::Click, _) => Approved::Click,
-        });
-        dialog.close();
-        if let Some(display) = gdk::Display::default() {
-            display.sync();
+    fn click(&mut self) -> Result<(), &'static str> {
+        let target = &mut self.target;
+        target
+            .executor
+            .execute(&mut target.confirmation, target.id)
+            .map_err(|error| match error {
+                ConfirmError::ExecutionFailed(()) => FAILED,
+                _ => STALE,
+            })
+    }
+}
+
+enum Spot {
+    Click,
+    Field(Destination),
+    Keyboard,
+}
+
+enum Approved {
+    Click,
+    Type(Destination, String),
+    Enter(Destination),
+    KeyboardType(String),
+    KeyboardEnter,
+}
+
+impl Approved {
+    fn from_review(spot: Spot, text: Option<String>) -> Self {
+        match (spot, text) {
+            (Spot::Field(field), Some(text)) => Self::Type(field, text),
+            (Spot::Field(field), None) => Self::Enter(field),
+            (Spot::Keyboard, Some(text)) => Self::KeyboardType(text),
+            (Spot::Keyboard, None) => Self::KeyboardEnter,
+            (Spot::Click, _) => Self::Click,
         }
-        Ok(approved)
+    }
+}
+
+enum Text {
+    Proposed(String),
+    Entered(gtk::Entry),
+}
+
+impl Text {
+    fn value(self) -> String {
+        match self {
+            Self::Proposed(value) => value,
+            Self::Entered(entry) => entry.text().to_string(),
+        }
     }
 }
 
@@ -372,30 +447,11 @@ pub fn review_input(window: Window, id: String, action: InputAction) -> Result<b
         return Err(STALE);
     }
     let clicks = window.state::<Clicks>();
-    let (turn, mut review) = {
-        let mut slot = clicks.0.lock().unwrap();
-        (
-            slot.turn.ok_or(STALE)?,
-            slot.review
-                .take_if(|review| {
-                    review.target.id.token() == id
-                        && review
-                            .proposal
-                            .as_ref()
-                            .is_none_or(|input| InputAction::from(input) == action)
-                })
-                .ok_or(STALE)?,
-        )
-    };
+    let (turn, mut review) = clicks.take_review(&id, action)?;
     let report = review.report.take();
     let result = window.state::<LiveScreen>().during_input(
         || run_review(&window, &clicks, turn, review, action),
-        |result| {
-            matches!(
-                step_outcome(result),
-                StepOutcome::Executed | StepOutcome::Unverified
-            )
-        },
+        input_was_sent,
     );
     if let Some(report) = report {
         let _ = report.send(step_outcome(&result));
@@ -419,85 +475,124 @@ fn run_review(
         review.target.confirmation.cancel(review.target.id);
         return Ok(false);
     };
-    let current = || review.valid(window, &parent) && clicks.0.lock().unwrap().turn == Some(turn);
-    if !current() {
+    let current = |review: &Review| {
+        review.valid(window, &parent) && clicks.0.lock().unwrap().turn == Some(turn)
+    };
+    if !current(&review) {
         return Err(STALE);
     }
-    let position = review.target.position;
-    match approved {
-        Approved::Type(field, text) => {
-            let owner = review
-                .target
-                .field_owner(parent.scale_factor())
-                .ok_or(STALE)?;
-            field
-                .insert(&owner, position, &text, || {
-                    current() && review.target.unchanged()
-                })
-                .map_err(|error| match error {
-                    InsertError::Changed => STALE,
-                    InsertError::Unverified => TYPING_UNVERIFIED,
-                })?;
-        }
-        Approved::Enter(field) => {
-            let owner = review
-                .target
-                .field_owner(parent.scale_factor())
-                .ok_or(STALE)?;
-            if !field.unchanged(&owner, position) {
-                return Err(STALE);
-            }
-            let target = &mut review.target;
-            target
-                .executor
-                .press_enter(&mut target.confirmation, target.id, || {
-                    field.focused(&owner, position)
-                })
-                .map_err(|error| match error {
-                    KeyError::Stale => STALE,
-                    KeyError::Click => FAILED,
-                    KeyError::Key => ENTER_FAILED,
-                    KeyError::Layout => LAYOUT,
-                })?;
-        }
-        Approved::KeyboardType(text) => {
-            review.still_keyboard(&parent, InputAction::Type)?;
-            let target = &mut review.target;
-            target
-                .executor
-                .type_text(&mut target.confirmation, target.id, &text)
-                .map_err(|error| match error {
-                    KeyError::Stale => STALE,
-                    KeyError::Click => FAILED,
-                    KeyError::Key => KEYS_FAILED,
-                    KeyError::Layout => LAYOUT,
-                })?;
-        }
-        Approved::KeyboardEnter => {
-            review.still_keyboard(&parent, InputAction::Enter)?;
-            let target = &mut review.target;
-            target
-                .executor
-                .press_enter(&mut target.confirmation, target.id, || true)
-                .map_err(|error| match error {
-                    KeyError::Stale => STALE,
-                    KeyError::Click => FAILED,
-                    KeyError::Key => ENTER_FAILED,
-                    KeyError::Layout => LAYOUT,
-                })?;
-        }
-        Approved::Click => {
-            let target = &mut review.target;
-            target
-                .executor
-                .execute(&mut target.confirmation, target.id)
-                .map_err(|error| match error {
-                    ConfirmError::ExecutionFailed(()) => FAILED,
-                    _ => STALE,
-                })?;
-        }
-    }
+    review.perform(&parent, approved, current)?;
     Ok(true)
+}
+
+fn input_was_sent(result: &Result<bool, &'static str>) -> bool {
+    matches!(
+        step_outcome(result),
+        StepOutcome::Executed | StepOutcome::Unverified
+    )
+}
+
+fn wording(action: InputAction, keyboard: bool) -> (&'static str, &'static str, &'static str) {
+    match action {
+        InputAction::Click => (
+            "Click the marked spot once?",
+            "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
+            "Click once",
+        ),
+        InputAction::Type if keyboard => (
+            "Type at the marked spot with the keyboard?",
+            "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and type one line with the keyboard, without pressing Enter. Cancel if the red ring is not on a text field.",
+            "Type once",
+        ),
+        InputAction::Type => (
+            "Type in the marked field?",
+            "Check the red ring. Lookout inserts one line at the text cursor without pressing Enter.",
+            "Type once",
+        ),
+        InputAction::Enter if keyboard => (
+            "Press Enter at the marked spot?",
+            "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and press Enter once. Enter may submit a form or send a message.",
+            "Press Enter",
+        ),
+        InputAction::Enter => (
+            "Press Enter in the marked field?",
+            "Lookout will recheck this field, click it, wait for it to take focus and press Enter once. Enter may submit a form or send a message.",
+            "Press Enter",
+        ),
+    }
+}
+
+fn question_dialog(
+    parent: &gtk::ApplicationWindow,
+    title: &str,
+    help: &str,
+    pixels: &Pixbuf,
+) -> gtk::MessageDialog {
+    let dialog = gtk::MessageDialog::new(
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Question,
+        gtk::ButtonsType::None,
+        title,
+    );
+    dialog.format_secondary_text(Some(help));
+    let image = gtk::Image::from_pixbuf(Some(pixels));
+    dialog.content_area().pack_start(&image, false, false, 10);
+    image.show();
+    dialog
+}
+
+fn proposed_text(proposal: Option<&Input>) -> Option<&str> {
+    match proposal {
+        Some(Input::Type(value)) => Some(value),
+        Some(Input::Click | Input::Enter) | None => None,
+    }
+}
+
+fn show_proposed_text(
+    dialog: &gtk::MessageDialog,
+    cancel: &gtk::Widget,
+    confirm: &gtk::Widget,
+    value: &str,
+) -> Text {
+    let label = gtk::Label::new(Some(value));
+    label.set_line_wrap(true);
+    label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_selectable(true);
+    label.set_xalign(0.0);
+    confirm.set_sensitive(plain_line(value));
+    dialog.content_area().pack_start(&label, false, false, 10);
+    label.show();
+    cancel.grab_focus();
+    Text::Proposed(value.to_owned())
+}
+
+fn add_text_entry(dialog: &gtk::MessageDialog, confirm: gtk::Widget) -> Text {
+    let entry = gtk::Entry::new();
+    entry.set_placeholder_text(Some("Text to insert"));
+    entry.set_activates_default(false);
+    confirm.set_sensitive(false);
+    entry.connect_changed(move |entry| confirm.set_sensitive(plain_line(&entry.text())));
+    dialog.content_area().pack_start(&entry, false, false, 10);
+    entry.show();
+    entry.grab_focus();
+    Text::Entered(entry)
+}
+
+fn close_and_sync(dialog: &gtk::MessageDialog) {
+    dialog.close();
+    if let Some(display) = gdk::Display::default() {
+        display.sync();
+    }
+}
+
+fn key_failure(error: KeyError, keys_not_sent: &'static str) -> &'static str {
+    match error {
+        KeyError::Stale => STALE,
+        KeyError::Click => FAILED,
+        KeyError::Key => keys_not_sent,
+        KeyError::Layout => LAYOUT,
+    }
 }
 
 #[cfg(test)]

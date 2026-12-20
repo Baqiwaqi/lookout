@@ -27,6 +27,9 @@ const BROWSERS: [&str; 9] = [
     "vivaldi-stable",
     "librewolf",
 ];
+const LOCK: u16 = 1 << 1;
+const MOD2: u16 = 1 << 4;
+const GROUP: u16 = 0b11 << 13;
 
 pub(crate) enum KeyError {
     Stale,
@@ -42,8 +45,8 @@ struct Stroke {
 }
 
 struct Mapping {
-    min: u8,
-    per: u8,
+    min_keycode: u8,
+    per_keycode: u8,
     keysyms: Vec<u32>,
 }
 
@@ -99,15 +102,10 @@ impl X11Click {
             if !class.value.is_empty() {
                 return known_browser(&class.value);
             }
-            let Some(tree) = self
-                .connection
-                .query_tree(window)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-            else {
+            let Some(parent) = self.parent(window) else {
                 return false;
             };
-            window = tree.parent;
+            window = parent;
         }
         false
     }
@@ -120,23 +118,14 @@ impl X11Click {
         lock_allowed: bool,
         plan: impl Fn(&Mapping) -> Option<Vec<Stroke>>,
     ) -> Result<(), KeyError> {
-        let window = approval
-            .pending()
-            .filter(|proposal| proposal.id == id)
-            .and_then(|proposal| u32::try_from(proposal.control.window_id).ok())
-            .ok_or(KeyError::Stale)?;
+        let window = proposed_window(approval, id).ok_or(KeyError::Stale)?;
         let top = self.toplevel(window).ok_or(KeyError::Stale)?;
         let strokes = self
             .mapping()
             .as_ref()
             .and_then(&plan)
             .ok_or(KeyError::Layout)?;
-        if !self
-            .state()
-            .is_some_and(|mask| layout_ready(mask, lock_allowed))
-        {
-            return Err(KeyError::Layout);
-        }
+        self.check_layout(lock_allowed)?;
         self.execute(approval, id).map_err(|error| match error {
             ConfirmError::ExecutionFailed(()) => KeyError::Click,
             _ => KeyError::Stale,
@@ -144,15 +133,9 @@ impl X11Click {
         if !self.await_focus(top) || !ready() {
             return Err(KeyError::Key);
         }
-        self.connection
-            .grab_server()
-            .ok()
-            .and_then(|cookie| cookie.check().ok())
-            .ok_or(KeyError::Key)?;
-        let sent = self.send_keys(top, &strokes, lock_allowed, &plan);
-        let _ = self.connection.ungrab_server();
-        let _ = self.connection.flush();
-        sent.ok_or(KeyError::Key)
+        self.while_server_grabbed(|keys| keys.send_keys(top, &strokes, lock_allowed, &plan))
+            .flatten()
+            .ok_or(KeyError::Key)
     }
 
     fn toplevel(&self, window: u32) -> Option<u32> {
@@ -161,13 +144,7 @@ impl X11Click {
             if window == self.root {
                 return None;
             }
-            let parent = self
-                .connection
-                .query_tree(window)
-                .ok()?
-                .reply()
-                .ok()?
-                .parent;
+            let parent = self.parent(window)?;
             if parent == self.root {
                 return Some(window);
             }
@@ -176,12 +153,42 @@ impl X11Click {
         None
     }
 
-    fn focus(&self) -> Option<u32> {
-        let focus = self.connection.get_input_focus().ok()?.reply().ok()?.focus;
-        if focus == u32::from(InputFocus::NONE) || focus == u32::from(InputFocus::POINTER_ROOT) {
-            return None;
+    fn mapping(&self) -> Option<Mapping> {
+        let setup = self.connection.setup();
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let count = max.checked_sub(min)?.checked_add(1)?;
+        let mapping = self
+            .connection
+            .get_keyboard_mapping(min, count)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(Mapping {
+            min_keycode: min,
+            per_keycode: mapping.keysyms_per_keycode,
+            keysyms: mapping.keysyms,
+        })
+    }
+
+    fn check_layout(&self, lock_allowed: bool) -> Result<(), KeyError> {
+        if self
+            .modifier_mask()
+            .is_some_and(|mask| layout_ready(mask, lock_allowed))
+        {
+            Ok(())
+        } else {
+            Err(KeyError::Layout)
         }
-        self.toplevel(focus)
+    }
+
+    fn modifier_mask(&self) -> Option<u16> {
+        let state = self
+            .connection
+            .query_pointer(self.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        state.same_screen.then(|| u16::from(state.mask))
     }
 
     fn await_focus(&self, top: u32) -> bool {
@@ -201,31 +208,12 @@ impl X11Click {
         false
     }
 
-    fn state(&self) -> Option<u16> {
-        let state = self
-            .connection
-            .query_pointer(self.root)
-            .ok()?
-            .reply()
-            .ok()?;
-        state.same_screen.then(|| u16::from(state.mask))
-    }
-
-    fn mapping(&self) -> Option<Mapping> {
-        let setup = self.connection.setup();
-        let (min, max) = (setup.min_keycode, setup.max_keycode);
-        let count = max.checked_sub(min)?.checked_add(1)?;
-        let mapping = self
-            .connection
-            .get_keyboard_mapping(min, count)
-            .ok()?
-            .reply()
-            .ok()?;
-        Some(Mapping {
-            min,
-            per: mapping.keysyms_per_keycode,
-            keysyms: mapping.keysyms,
-        })
+    fn focus(&self) -> Option<u32> {
+        let focus = self.connection.get_input_focus().ok()?.reply().ok()?.focus;
+        if focus == u32::from(InputFocus::NONE) || focus == u32::from(InputFocus::POINTER_ROOT) {
+            return None;
+        }
+        self.toplevel(focus)
     }
 
     fn send_keys(
@@ -239,7 +227,7 @@ impl X11Click {
             return None;
         }
         self.pointer()?;
-        if !plain_keys(self.state()?, lock_allowed) {
+        if !plain_keys(self.modifier_mask()?, lock_allowed) {
             return None;
         }
         if plan(&self.mapping()?)?.as_slice() != strokes {
@@ -254,58 +242,40 @@ impl X11Click {
             .ok()?
             .keycodes;
         let shift = shift_keycode(&modifiers);
-        let needs_shift = strokes.iter().any(|stroke| stroke.shift);
-        if modifiers_down(&keys, &modifiers)
-            || strokes.iter().any(|stroke| key_down(&keys, stroke.keycode))
-            || (needs_shift && shift.is_none_or(|shift| key_down(&keys, shift)))
-        {
+        if keys_held(&keys, &modifiers, strokes, shift) {
             return None;
         }
-        let key = |event, keycode| {
-            self.connection
-                .xtest_fake_input(event, keycode, 0, self.root, 0, 0, 0)
-                .ok()?
-                .check()
-                .ok()
-        };
+        self.send_events(strokes, shift)
+    }
+
+    fn send_events(&self, strokes: &[Stroke], shift: Option<u8>) -> Option<()> {
         for (keycode, press) in events(strokes, shift) {
             let event = if press {
                 KEY_PRESS_EVENT
             } else {
                 KEY_RELEASE_EVENT
             };
-            if key(event, keycode).is_none() {
+            if self.fake_key(event, keycode).is_none() {
                 for (keycode, _) in events(strokes, shift).filter(|(_, press)| !press) {
-                    let _ = key(KEY_RELEASE_EVENT, keycode);
+                    let _ = self.fake_key(KEY_RELEASE_EVENT, keycode);
                 }
                 return None;
             }
         }
         Some(())
     }
-}
 
-fn events(strokes: &[Stroke], shift: Option<u8>) -> impl Iterator<Item = (u8, bool)> + '_ {
-    strokes.iter().flat_map(move |stroke| {
-        let shift = shift.filter(|_| stroke.shift);
-        [
-            shift.map(|shift| (shift, true)),
-            Some((stroke.keycode, true)),
-            Some((stroke.keycode, false)),
-            shift.map(|shift| (shift, false)),
-        ]
-        .into_iter()
-        .flatten()
-    })
-}
-
-fn keysym(character: char) -> Option<u32> {
-    let point = u32::from(character);
-    match point {
-        0x20..=0x7e | 0xa0..=0xff => Some(point),
-        0..=0x9f => None,
-        _ => point.checked_add(0x0100_0000),
+    fn fake_key(&self, event: u8, keycode: u8) -> Option<()> {
+        self.connection
+            .xtest_fake_input(event, keycode, 0, self.root, 0, 0, 0)
+            .ok()?
+            .check()
+            .ok()
     }
+}
+
+fn return_keycode(mapping: &Mapping) -> Option<u8> {
+    level(mapping, 0, RETURN)
 }
 
 fn strokes(mapping: &Mapping, text: &str) -> Option<Vec<Stroke>> {
@@ -327,33 +297,25 @@ fn strokes(mapping: &Mapping, text: &str) -> Option<Vec<Stroke>> {
         .collect()
 }
 
+fn keysym(character: char) -> Option<u32> {
+    let point = u32::from(character);
+    match point {
+        0x20..=0x7e | 0xa0..=0xff => Some(point),
+        0..=0x9f => None,
+        _ => point.checked_add(0x0100_0000),
+    }
+}
+
 fn level(mapping: &Mapping, level: usize, keysym: u32) -> Option<u8> {
-    if usize::from(mapping.per) <= level {
+    if usize::from(mapping.per_keycode) <= level {
         return None;
     }
     mapping
         .keysyms
-        .chunks(usize::from(mapping.per))
-        .zip(mapping.min..=u8::MAX)
+        .chunks(usize::from(mapping.per_keycode))
+        .zip(mapping.min_keycode..=u8::MAX)
         .find(|(row, _)| row.get(level) == Some(&keysym))
         .map(|(_, keycode)| keycode)
-}
-
-fn return_keycode(mapping: &Mapping) -> Option<u8> {
-    level(mapping, 0, RETURN)
-}
-
-const LOCK: u16 = 1 << 1;
-const MOD2: u16 = 1 << 4;
-const GROUP: u16 = 0b11 << 13;
-
-fn layout_ready(mask: u16, lock_allowed: bool) -> bool {
-    mask & GROUP == 0 && (lock_allowed || mask & LOCK == 0)
-}
-
-fn plain_keys(mask: u16, lock_allowed: bool) -> bool {
-    let allowed = if lock_allowed { LOCK | MOD2 } else { MOD2 };
-    mask & !allowed == 0
 }
 
 fn known_browser(class: &[u8]) -> bool {
@@ -367,6 +329,22 @@ fn known_browser(class: &[u8]) -> bool {
         })
 }
 
+fn proposed_window(approval: &ClickConfirmation, id: ProposalId) -> Option<u32> {
+    approval
+        .pending()
+        .filter(|proposal| proposal.id == id)
+        .and_then(|proposal| u32::try_from(proposal.control.window_id).ok())
+}
+
+fn layout_ready(mask: u16, lock_allowed: bool) -> bool {
+    mask & GROUP == 0 && (lock_allowed || mask & LOCK == 0)
+}
+
+fn plain_keys(mask: u16, lock_allowed: bool) -> bool {
+    let allowed = if lock_allowed { LOCK | MOD2 } else { MOD2 };
+    mask & !allowed == 0
+}
+
 fn shift_keycode(modifiers: &[u8]) -> Option<u8> {
     if !modifiers.len().is_multiple_of(8) {
         return None;
@@ -378,22 +356,43 @@ fn shift_keycode(modifiers: &[u8]) -> Option<u8> {
         .find(|&keycode| keycode != 0)
 }
 
+fn keys_held(keys: &[u8; 32], modifiers: &[u8], strokes: &[Stroke], shift: Option<u8>) -> bool {
+    let needs_shift = strokes.iter().any(|stroke| stroke.shift);
+    modifiers_down(keys, modifiers)
+        || strokes.iter().any(|stroke| key_down(keys, stroke.keycode))
+        || (needs_shift && shift.is_none_or(|shift| key_down(keys, shift)))
+}
+
 fn modifiers_down(keys: &[u8; 32], modifiers: &[u8]) -> bool {
-    const LOCK: usize = 1;
-    const MOD2: usize = 4;
+    const LOCK_ROW: usize = 1;
+    const MOD2_ROW: usize = 4;
     if !modifiers.len().is_multiple_of(8) {
         return true;
     }
     modifiers
         .chunks((modifiers.len() / 8).max(1))
         .enumerate()
-        .filter(|(row, _)| *row != LOCK && *row != MOD2)
+        .filter(|(row, _)| *row != LOCK_ROW && *row != MOD2_ROW)
         .flat_map(|(_, keycodes)| keycodes)
         .any(|&keycode| keycode != 0 && key_down(keys, keycode))
 }
 
 fn key_down(keys: &[u8; 32], keycode: u8) -> bool {
     keys[usize::from(keycode / 8)] & (1 << (keycode % 8)) != 0
+}
+
+fn events(strokes: &[Stroke], shift: Option<u8>) -> impl Iterator<Item = (u8, bool)> + '_ {
+    strokes.iter().flat_map(move |stroke| {
+        let shift = shift.filter(|_| stroke.shift);
+        [
+            shift.map(|shift| (shift, true)),
+            Some((stroke.keycode, true)),
+            Some((stroke.keycode, false)),
+            shift.map(|shift| (shift, false)),
+        ]
+        .into_iter()
+        .flatten()
+    })
 }
 
 #[cfg(test)]
@@ -421,8 +420,8 @@ mod tests {
             [0x0100_20ac, 0, 0, 0],
         ];
         Mapping {
-            min: 8,
-            per: 4,
+            min_keycode: 8,
+            per_keycode: 4,
             keysyms: rows.concat(),
         }
     }
@@ -433,9 +432,9 @@ mod tests {
 
     #[test]
     fn finds_return_only_without_shift() {
-        let mapping = |min, per, keysyms: &[u32]| Mapping {
-            min,
-            per,
+        let mapping = |min_keycode, per_keycode, keysyms: &[u32]| Mapping {
+            min_keycode,
+            per_keycode,
             keysyms: keysyms.to_vec(),
         };
         let keysyms = [0x61, 0x41, 0xff09, 0, 0xff0d, 0, 0xff8d, 0xff0d];
@@ -478,8 +477,8 @@ mod tests {
             assert_eq!(strokes(&us(), text), None, "{text}");
         }
         let one_level = Mapping {
-            min: 8,
-            per: 1,
+            min_keycode: 8,
+            per_keycode: 1,
             keysyms: vec![0x61, 0x41],
         };
         assert_eq!(strokes(&one_level, "A"), Some(vec![stroke(9, false)]));
@@ -522,6 +521,10 @@ mod tests {
                 (9, false)
             ]
         );
+    }
+
+    #[test]
+    fn the_shift_key_is_the_first_keycode_of_the_shift_row() {
         assert_eq!(
             shift_keycode(&[0, 50, 0, 0, 66, 0, 37, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             Some(50)
