@@ -12,7 +12,7 @@ const TOO_SHORT: &str = "Hold a little longer to speak.";
 const MICROPHONE_ERROR: &str = "Check your microphone and parec.";
 const TRANSCRIPTION_ERROR: &str = "Could not transcribe. Check the selected speech model.";
 
-pub async fn dictate(
+pub(crate) async fn dictate(
     model: &Path,
     language: Language,
     mut released: watch::Receiver<bool>,

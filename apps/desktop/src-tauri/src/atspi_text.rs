@@ -39,7 +39,7 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
-    pub fn find(owner: Owner, point: (i32, i32)) -> Lookup {
+    pub(crate) fn find(owner: Owner, point: (i32, i32)) -> Lookup {
         let Some(bus) = accessibility_bus() else {
             return Lookup::Refused;
         };
@@ -55,20 +55,20 @@ impl Destination {
         }
     }
 
-    pub fn single_line(&self) -> bool {
+    pub(crate) fn single_line(&self) -> bool {
         self.field.single_line
     }
 
-    pub fn unchanged(&self, owner: &Owner, point: (i32, i32)) -> bool {
+    pub(crate) fn unchanged(&self, owner: &Owner, point: (i32, i32)) -> bool {
         self.located(owner, point).is_some()
     }
 
-    pub fn focused(&self, owner: &Owner, point: (i32, i32)) -> bool {
+    pub(crate) fn focused(&self, owner: &Owner, point: (i32, i32)) -> bool {
         self.located(owner, point)
             .is_some_and(|state| state & FOCUSED != 0)
     }
 
-    pub fn insert(
+    pub(crate) fn insert(
         self,
         owner: &Owner,
         point: (i32, i32),

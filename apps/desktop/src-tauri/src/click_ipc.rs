@@ -179,7 +179,7 @@ impl<T: Send + 'static> Clicks<T> {
     }
 }
 
-pub trait Proposed {
+pub(crate) trait Proposed {
     fn id(&self) -> ProposalId;
 }
 

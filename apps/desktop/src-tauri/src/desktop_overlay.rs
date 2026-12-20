@@ -17,7 +17,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub fn current() -> Option<Self> {
+    pub(crate) fn current() -> Option<Self> {
         let display = gdk::Display::default()?;
         if !display.backend().is_x11()
             || !display.supports_input_shapes()
@@ -37,7 +37,7 @@ impl Layout {
         Some(Self { monitors, scale })
     }
 
-    pub fn window_bounds(&self, parent: &gtk::ApplicationWindow) -> Option<[f64; 4]> {
+    pub(crate) fn window_bounds(&self, parent: &gtk::ApplicationWindow) -> Option<[f64; 4]> {
         let (width, height) = self.extent()?;
         let (width, height) = (f64::from(width), f64::from(height));
         let (x, y) = parent.position();
@@ -50,7 +50,7 @@ impl Layout {
         ])
     }
 
-    pub fn input_point(
+    pub(crate) fn input_point(
         &self,
         size: (u32, u32),
         point: &Point,
@@ -68,7 +68,7 @@ impl Layout {
         Some(DesktopPoint { x, y })
     }
 
-    pub fn locate(
+    pub(crate) fn locate(
         &self,
         size: (u32, u32),
         point: &Point,

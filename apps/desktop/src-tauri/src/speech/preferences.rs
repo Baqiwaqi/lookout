@@ -15,7 +15,7 @@ pub enum Language {
 }
 
 impl Language {
-    pub fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Dutch => "nl",
@@ -33,7 +33,7 @@ pub(crate) struct Preferences {
 const SETTINGS_ERROR: &str = "Could not read or save speech settings.";
 
 impl Preferences {
-    pub fn load(root: &Path) -> Result<Self, &'static str> {
+    pub(crate) fn load(root: &Path) -> Result<Self, &'static str> {
         match fs::read(root.join("settings.json")) {
             Ok(data) => serde_json::from_slice(&data).map_err(|_| SETTINGS_ERROR),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -41,7 +41,7 @@ impl Preferences {
         }
     }
 
-    pub fn save(&self, root: &Path) -> Result<(), &'static str> {
+    pub(crate) fn save(&self, root: &Path) -> Result<(), &'static str> {
         fs::create_dir_all(root).map_err(|_| SETTINGS_ERROR)?;
         let file = tempfile::NamedTempFile::new_in(root).map_err(|_| SETTINGS_ERROR)?;
         serde_json::to_writer(&file, self).map_err(|_| SETTINGS_ERROR)?;
@@ -50,14 +50,14 @@ impl Preferences {
         Ok(())
     }
 
-    pub fn active(&self, root: &Path) -> Option<&'static catalog::Model> {
+    pub(crate) fn active(&self, root: &Path) -> Option<&'static catalog::Model> {
         self.selected
             .as_deref()
             .and_then(|id| catalog::find(id).ok())
             .filter(|model| model.installed(root))
     }
 
-    pub fn model_path(&self, root: &Path) -> Option<PathBuf> {
+    pub(crate) fn model_path(&self, root: &Path) -> Option<PathBuf> {
         self.active(root).map(|model| model.path(root)).or_else(|| {
             std::env::var_os("LOOKOUT_WHISPER_MODEL")
                 .map(PathBuf::from)
@@ -65,7 +65,7 @@ impl Preferences {
         })
     }
 
-    pub fn remove(&mut self, root: &Path, id: &str) -> Result<(), &'static str> {
+    pub(crate) fn remove(&mut self, root: &Path, id: &str) -> Result<(), &'static str> {
         let model = catalog::find(id)?;
         fs::remove_file(model.path(root)).map_err(|_| "Cannot remove this model.")?;
         if self.selected.as_deref() == Some(id) {
@@ -75,7 +75,7 @@ impl Preferences {
         Ok(())
     }
 
-    pub fn select(&mut self, root: &Path, id: &str) -> Result<(), &'static str> {
+    pub(crate) fn select(&mut self, root: &Path, id: &str) -> Result<(), &'static str> {
         let model = catalog::find(id)?;
         if !model.installed(root) {
             return Err("Download this model first.");

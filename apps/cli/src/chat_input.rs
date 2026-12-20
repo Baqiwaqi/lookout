@@ -1,14 +1,14 @@
 use anyhow::{Result, bail, ensure};
 use lookout_observation::Source;
 
-pub const HELP: &str = r#"Enter a question for a text-only turn.
+pub(crate) const HELP: &str = r#"Enter a question for a text-only turn.
 In a terminal, Ctrl+C cancels the active turn. At the prompt it exits.
 /screen QUESTION       Allow one full desktop capture, including notifications.
 /image PATH QUESTION   Allow one PNG. Quote paths with spaces.
 /clear                 Forget the local conversation.
 /quit                  Exit Lookout."#;
 
-pub enum ChatInput<'a> {
+pub(crate) enum ChatInput<'a> {
     Empty,
     Help,
     Clear,
@@ -19,7 +19,7 @@ pub enum ChatInput<'a> {
     },
 }
 
-pub fn parse(line: &str, interactive: bool) -> Result<ChatInput<'_>> {
+pub(crate) fn parse(line: &str, interactive: bool) -> Result<ChatInput<'_>> {
     let line = line.trim();
     let (command, args) = split_first(line);
     match command {
