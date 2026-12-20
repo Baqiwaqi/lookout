@@ -21,6 +21,10 @@
       "rules": { "typescript/prefer-readonly-parameter-types": "off" }
     },
     {
+      "files": ["tests/**"],
+      "rules": { "lookout/webview-imports": "off" }
+    },
+    {
       "files": ["tools/webview-imports.ts", "tools/oxlint.ts", "tools/oxlint.test.ts"],
       "rules": { "lookout/webview-imports": "off" }
     }

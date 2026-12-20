@@ -1,3 +1,5 @@
+export type AgentInfo = { name: string, local: boolean, };
+
 export type AskRequest = { question: string, };
 
 export type AskOutcome = { "kind": "delta", text: string, } | { "kind": "working", step: number, } | { "kind": "step", number: number, text: string, marker: string | null, click_id: string | null, proposal: InputAction, } | { "kind": "answer", text: string, used_screen: boolean, marker: string | null, click_id: string | null, steps: number, ending: TaskEnding, } | { "kind": "cancelled", steps: number, } | { "kind": "error", code: AskErrorCode, steps: number, };
@@ -8,6 +10,4 @@ export type TaskEnding = "answered" | "stuck" | "declined" | "budget" | "failure
 
 export type LiveStatus = { "kind": "ready", seconds: number, } | { "kind": "ended" } | { "kind": "failed" };
 
-export type InputAction = "click" | "type" | "enter";
-
-export type AgentInfo = { name: string, local: boolean, };
+export type InputAction = "click" | "type" | "enter" | "open";

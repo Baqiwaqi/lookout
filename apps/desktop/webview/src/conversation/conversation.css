@@ -1,0 +1,236 @@
+.reply {
+  grid-row: 2;
+  display: flex;
+  flex-direction: column-reverse;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3) var(--gutter);
+  overflow-wrap: anywhere;
+  user-select: text;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(transparent, #000 var(--space-3));
+}
+
+.reply > div {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: auto;
+}
+
+.compact .reply {
+  border-bottom: 1px solid var(--line);
+}
+
+.expanded .reply {
+  padding-block: var(--space-5);
+}
+
+.reply h2 {
+  color: var(--mint);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.reply .text {
+  white-space: pre-wrap;
+}
+
+.ending {
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.steps {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding-bottom: var(--space-2);
+}
+
+.steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 24px;
+  bottom: 2px;
+  left: 9.5px;
+  border-left: 1px solid var(--line);
+}
+
+.step-number {
+  grid-row: 1 / span 3;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.steps p {
+  font-size: 14px;
+}
+
+.steps small {
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
+.steps [data-state="done"] p {
+  color: var(--muted);
+}
+
+.steps [data-state="done"] .step-number {
+  border-color: var(--mint);
+  background: var(--mint);
+  color: var(--ink);
+}
+
+.steps [data-state="waiting"] .step-number {
+  border-color: var(--mint);
+  color: var(--mint);
+  animation: waiting 1.6s ease-in-out infinite;
+}
+
+.steps [data-state="waiting"] small {
+  color: var(--mint);
+}
+
+@keyframes waiting {
+  50% {
+    box-shadow: 0 0 0 4px var(--mint-soft);
+  }
+}
+
+.steps [data-state="failed"] .step-number,
+.steps [data-state="failed"] small {
+  border-color: var(--coral);
+  color: var(--coral);
+}
+
+.marker {
+  display: block;
+  max-width: 100%;
+  max-height: 120px;
+  margin-top: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.expanded .marker {
+  max-height: 320px;
+}
+
+.result-preview > div,
+.point-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.point-actions button {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: 8px;
+  background: var(--mint-soft);
+  color: var(--mint);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+
+.point-result {
+  color: var(--mint);
+  font-size: var(--text-meta);
+}
+
+.composer {
+  grid-row: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-3) var(--gutter);
+}
+
+.expanded .composer {
+  margin: 0 var(--gutter) var(--gutter);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: var(--raised);
+}
+
+.expanded .composer:focus-within {
+  border-color: #bcd6ca8f;
+}
+
+.composer > p {
+  grid-column: 1 / -1;
+  min-height: 1lh;
+  color: var(--mint);
+  font-size: var(--text-small);
+  line-height: 16px;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  padding: 3px 0;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-input);
+  line-height: 1.4;
+  caret-color: var(--mint);
+}
+
+textarea:focus-visible {
+  outline: none;
+}
+
+textarea::placeholder {
+  color: var(--muted);
+}
+
+.composer button {
+  height: 36px;
+  width: 36px;
+}
+
+.composer .send {
+  border-radius: 50%;
+  background: var(--mint);
+  color: var(--ink);
+}
+
+.composer .send:hover:enabled {
+  background: #bfffd9;
+}
+
+.composer .send:disabled {
+  opacity: 0.45;
+}
+
+.microphone {
+  touch-action: none;
+}
+
+.microphone[aria-pressed="true"] {
+  background: var(--mint);
+  color: var(--ink);
+}

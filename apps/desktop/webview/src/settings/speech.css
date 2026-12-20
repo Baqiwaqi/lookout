@@ -1,12 +1,8 @@
-aside button[aria-pressed="true"] {
-  color: var(--mint);
-  background: #99f6bf12;
-}
-
 .speech-models {
   overflow: auto;
-  padding: 0 6px 18px 0;
-  margin-bottom: 14px;
+  grid-row: 2;
+  padding: var(--space-5) var(--gutter) var(--space-4);
+  color: var(--muted);
   font-size: 14px;
   scrollbar-width: thin;
 }
@@ -29,8 +25,9 @@ aside button[aria-pressed="true"] {
 }
 
 .speech-heading h1 {
-  margin: 0;
-  font-size: 24px;
+  color: var(--text);
+  font-size: var(--text-title);
+  font-weight: 600;
 }
 
 .speech-models button {
@@ -46,13 +43,13 @@ aside button[aria-pressed="true"] {
 }
 
 .language {
-  margin: 16px 0;
+  margin: var(--space-4) 0;
 }
 
 .language div,
 .model-search {
-  background: #ffffff06;
-  border: var(--border);
+  background: var(--raised);
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 3px;
   gap: 0;
@@ -65,15 +62,14 @@ aside button[aria-pressed="true"] {
 
 .language button[aria-pressed="true"] {
   background: var(--mint);
-  color: #17241d;
+  color: var(--ink);
 }
 
 .model-search {
   flex-wrap: nowrap;
-  padding: 9px 12px;
-  gap: 10px;
-  color: #bac6be;
-  margin-bottom: 12px;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 
 .model-search:focus-within {
@@ -96,11 +92,9 @@ aside button[aria-pressed="true"] {
 }
 
 .speech-models h2 {
-  margin: 18px 0 6px;
-  font-size: 11px;
+  margin: var(--space-5) 0 var(--space-1);
+  font-size: var(--text-meta);
   font-weight: 600;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
 }
 
 .speech-models ul {
@@ -115,29 +109,33 @@ aside button[aria-pressed="true"] {
   gap: 4px 14px;
   align-items: center;
   padding: 8px 0;
-  border-bottom: var(--border);
+  border-bottom: 1px solid var(--line);
 }
 
 .model-name span {
   font-size: 11px;
   color: var(--mint);
-  background: #99f6bf12;
+  background: var(--mint-soft);
   padding: 2px 7px;
   border-radius: 8px;
 }
 
+.model-name strong {
+  color: var(--text);
+  font-weight: 550;
+}
+
 .model-size {
-  color: #b6bfbc;
   font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
 
 .model-actions button {
-  color: #b6bfbc;
+  color: var(--muted);
 }
 
 .model-actions .remove {
-  color: #ffbeb1;
+  color: var(--coral);
 }
 
 .speech-models progress {
