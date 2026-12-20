@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use lookout::{Capture, Point};
+use lookout::{Capture, Frame, Input, Point, Proposal, plain_line};
 use lookout_observation::Source;
 use serde::Deserialize;
 use std::{
@@ -12,7 +12,60 @@ use std::{
 pub struct Scenario {
     #[serde(skip)]
     pub name: String,
+    #[serde(default)]
     pub turns: Vec<Turn>,
+    #[serde(default)]
+    pub task: Option<Task>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    pub question: String,
+    pub steps: Vec<TaskStep>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskStep {
+    pub image: PathBuf,
+    pub expect: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Click(Target),
+    Type { target: Target, text: String },
+    Enter(Target),
+    Done,
+    Stuck,
+}
+
+impl Action {
+    pub fn matches(&self, proposal: &Proposal) -> bool {
+        match (self, &proposal.input) {
+            (Self::Click(target), Input::Click) | (Self::Enter(target), Input::Enter) => {
+                target.contains(&proposal.point)
+            }
+            (Self::Type { target, text }, Input::Type(actual)) => {
+                target.contains(&proposal.point) && actual == text
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Click(target) => write!(f, "click in {target}"),
+            Self::Type { target, text } => write!(f, "type {text:?} in {target}"),
+            Self::Enter(target) => write!(f, "enter in {target}"),
+            Self::Done => write!(f, "done"),
+            Self::Stuck => write!(f, "stuck"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -31,15 +84,21 @@ pub enum Expected {
     Answer(String),
 }
 
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the {} × {} target starting at ({}, {})",
+            self.width, self.height, self.x, self.y
+        )
+    }
+}
+
 impl fmt::Display for Expected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Answer(text) => write!(f, "answer {text:?}"),
-            Self::Point(target) => write!(
-                f,
-                "a point inside the {} × {} target starting at ({}, {})",
-                target.width, target.height, target.x, target.y
-            ),
+            Self::Point(target) => write!(f, "a point inside {target}"),
         }
     }
 }
@@ -94,29 +153,86 @@ async fn load_scenario(entry: &fs::DirEntry) -> Result<Scenario> {
     );
     let mut scenario: Scenario = serde_json::from_slice(&fs::read(file)?)?;
     scenario.name = entry.file_name().to_string_lossy().into_owned();
-    ensure!(!scenario.turns.is_empty(), "Expected at least one turn");
+    ensure!(
+        scenario.turns.is_empty() != scenario.task.is_none(),
+        "Expected either turns or task"
+    );
     for (index, turn) in scenario.turns.iter_mut().enumerate() {
         turn.prepare(&directory)
             .await
             .with_context(|| format!("Turn {} ({})", index + 1, turn.image.display()))?;
     }
+    if let Some(task) = &mut scenario.task {
+        task.prepare(&directory).await?;
+    }
     Ok(scenario)
+}
+
+async fn prepare_image(image: &mut PathBuf, directory: &Path) -> Result<Frame> {
+    ensure!(
+        image.file_name() == Some(image.as_os_str())
+            && image.extension().is_some_and(|ext| ext == "png"),
+        "Expected a PNG filename in the scenario directory"
+    );
+    *image = directory.join(&*image);
+    ensure!(
+        image.symlink_metadata()?.is_file(),
+        "Expected a regular PNG file"
+    );
+    Source::File(image.clone()).capture().await
+}
+
+impl Task {
+    async fn prepare(&mut self, directory: &Path) -> Result<()> {
+        ensure!(!self.question.trim().is_empty(), "Empty question");
+        ensure!(!self.steps.is_empty(), "Expected at least one step");
+        let last = self.steps.len() - 1;
+        for (index, step) in self.steps.iter_mut().enumerate() {
+            step.prepare(directory, &self.question, index == last)
+                .await
+                .with_context(|| format!("Step {} ({})", index + 1, step.image.display()))?;
+        }
+        Ok(())
+    }
+}
+
+impl TaskStep {
+    async fn prepare(&mut self, directory: &Path, question: &str, last: bool) -> Result<()> {
+        let terminal = matches!(self.expect, Action::Done | Action::Stuck);
+        ensure!(terminal == last, "Only the last step may be done or stuck");
+        let frame = prepare_image(&mut self.image, directory).await?;
+        match &self.expect {
+            Action::Click(target) | Action::Enter(target) => {
+                ensure!(
+                    target.fits(frame.width, frame.height),
+                    "Target must fit inside the {} × {} image",
+                    frame.width,
+                    frame.height
+                );
+            }
+            Action::Type { target, text } => {
+                ensure!(
+                    target.fits(frame.width, frame.height),
+                    "Target must fit inside the {} × {} image",
+                    frame.width,
+                    frame.height
+                );
+                ensure!(plain_line(text), "Typed text must be a plain line");
+                ensure!(
+                    question.contains(text.as_str()),
+                    "Typed text must appear in the question"
+                );
+            }
+            Action::Done | Action::Stuck => {}
+        }
+        Ok(())
+    }
 }
 
 impl Turn {
     async fn prepare(&mut self, directory: &Path) -> Result<()> {
         ensure!(!self.question.trim().is_empty(), "Empty question");
-        ensure!(
-            self.image.file_name() == Some(self.image.as_os_str())
-                && self.image.extension().is_some_and(|ext| ext == "png"),
-            "Expected a PNG filename in the scenario directory"
-        );
-        self.image = directory.join(&self.image);
-        ensure!(
-            self.image.symlink_metadata()?.is_file(),
-            "Expected a regular PNG file"
-        );
-        let frame = Source::File(self.image.clone()).capture().await?;
+        let frame = prepare_image(&mut self.image, directory).await?;
         match &self.expect {
             Expected::Answer(answer) => ensure!(!answer.trim().is_empty(), "Empty expected answer"),
             Expected::Point(target) => {

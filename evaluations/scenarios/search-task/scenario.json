@@ -1,0 +1,28 @@
+{
+  "task": {
+    "question": "Click Search, type Budget, then press Enter",
+    "steps": [
+      {
+        "image": "1.png",
+        "expect": { "click": { "x": 632, "y": 80, "width": 113, "height": 42 } }
+      },
+      {
+        "image": "2.png",
+        "expect": {
+          "type": {
+            "target": { "x": 506, "y": 80, "width": 238, "height": 41 },
+            "text": "Budget"
+          }
+        }
+      },
+      {
+        "image": "3.png",
+        "expect": { "enter": { "x": 506, "y": 80, "width": 238, "height": 41 } }
+      },
+      {
+        "image": "4.png",
+        "expect": "done"
+      }
+    ]
+  }
+}

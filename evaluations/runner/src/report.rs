@@ -1,6 +1,6 @@
-use crate::scenario::{Expected, Turn};
+use crate::scenario::{Action, Expected, TaskStep, Turn};
 use anyhow::Result;
-use lookout::Reply;
+use lookout::{Ending, Reply, Task};
 use std::{fmt, time::Duration};
 
 #[derive(Default)]
@@ -28,6 +28,8 @@ pub struct Report {
     turns: Count,
     points: Count,
     answers: Count,
+    task_steps: Count,
+    task_endings: Count,
     observations: Count,
     valid_replies: Count,
     elapsed: Duration,
@@ -82,6 +84,56 @@ impl Report {
         passed
     }
 
+    pub fn record_task(
+        &mut self,
+        name: &str,
+        steps: &[TaskStep],
+        matched: &[bool],
+        outcome: &Task,
+        elapsed: Duration,
+    ) -> bool {
+        let expected_actions = steps.len() - 1;
+        let expected_ending = &steps[expected_actions].expect;
+        for index in 0..expected_actions.max(matched.len()) {
+            self.task_steps
+                .record(matched.get(index).copied().unwrap_or(false));
+        }
+        let actions_ok = matched.len() == expected_actions && matched.iter().all(|&ok| ok);
+        let ending_ok = matches!(
+            (expected_ending, outcome.ending),
+            (Action::Done, Ending::Done) | (Action::Stuck, Ending::Stuck)
+        );
+        self.task_endings.record(ending_ok);
+        let passed = actions_ok && ending_ok;
+        self.turns.record(passed);
+        self.elapsed += elapsed;
+
+        let status = if passed { "PASS" } else { "FAIL" };
+        println!("{status} {name} ({} ms)", elapsed.as_millis());
+        for (index, &ok) in matched.iter().enumerate() {
+            if !ok {
+                println!(
+                    "  Step {} did not match expected {}",
+                    index + 1,
+                    steps[index].expect
+                );
+            }
+        }
+        if matched.len() < expected_actions {
+            println!(
+                "  Expected {expected_actions} actions, received {}",
+                matched.len()
+            );
+        }
+        if !ending_ok {
+            println!(
+                "  Expected ending {expected_ending}, received {:?}",
+                outcome.ending
+            );
+        }
+        passed
+    }
+
     pub fn record_scenario(&mut self, passed: bool) {
         self.scenarios.record(passed);
     }
@@ -91,19 +143,22 @@ impl Report {
     }
 
     pub fn print_summary(&self) {
-        println!("\nScenarios {}   Turns {}", self.scenarios, self.turns);
-        println!(
-            "Point hits {}   Answer matches {}",
-            self.points, self.answers
-        );
-        println!(
-            "Correct observation decisions {}   Valid replies {}",
-            self.observations, self.valid_replies
-        );
-        println!(
-            "Mean turn latency {} ms",
+        print!("{}", self.format_summary());
+    }
+
+    pub(crate) fn format_summary(&self) -> String {
+        format!(
+            "\nScenarios {}   Turns {}\nPoint hits {}   Answer matches {}\nTask steps {}   Task endings {}\nCorrect observation decisions {}   Valid replies {}\nMean turn latency {} ms\n",
+            self.scenarios,
+            self.turns,
+            self.points,
+            self.answers,
+            self.task_steps,
+            self.task_endings,
+            self.observations,
+            self.valid_replies,
             (self.elapsed / self.turns.total).as_millis()
-        );
+        )
     }
 }
 
