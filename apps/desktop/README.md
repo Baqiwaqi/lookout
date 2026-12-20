@@ -4,12 +4,9 @@
 
 Install stable Rust, Node.js 24 and the [Tauri prerequisites for Linux](https://v2.tauri.app/start/prerequisites/#linux).
 
-Lookout picks one model at startup. Set `LOOKOUT_AGENT` to `chat`, `codex` or `local` to choose, or leave it unset:
-
-- With [`LOOKOUT_MODEL` set](../../README.md#ask-a-question), Lookout uses that Chat Completions server.
-- Otherwise, with `codex` on your `PATH`, Lookout uses Codex. Run `codex login` first.
-  Lookout sends your questions and screenshots to OpenAI.
-- Otherwise, Lookout points locally.
+- For Codex, run `codex login` and `export LOOKOUT_AGENT=codex`.
+  Lookout sends your questions and any screenshots you share to OpenAI.
+- For a Chat Completions server, [set `LOOKOUT_MODEL`](../../README.md#ask-a-question).
 
 Start the app from the repository root.
 
@@ -24,28 +21,37 @@ Run `npm run build` in `apps/desktop/webview` before Rust checks or after editin
 
 ## Local pointing
 
-With Local, start a session, type a visible label and press Enter.
+Choose **Local**, type a visible label and press Enter. Confirm the screenshot or start **Live screen** first.
+Switch back to **Codex** for reasoning. Switching ends live capture.
 
 Install Tesseract with English data. For icons, set `LOOKOUT_LOCAL_PORT` to a Qwen3-VL-4B server on 127.0.0.1 and `LOOKOUT_LOCAL_KEY_FILE` if it requires a key.
 
 ## Ask a question
 
-Start a session, then type a question or hold F8 to dictate. For dictation,
-choose a speech model in Settings first. Press Escape to stop a reply and keep
-your draft.
+Type a question or hold F8 to dictate. For dictation, choose a speech model
+in Settings first. By default, Enter sends text only. Press Escape to stop
+a reply and keep your draft.
 
-## Sessions on X11
+To share your desktop for one question, click **Ask with screen** and confirm
+with **Share once**. If the model requests a screenshot, Lookout captures your
+entire desktop with `gnome-screenshot`.
 
-Click **Start session** and confirm. Lookout captures your entire desktop
-locally about once a second for up to 30 minutes.
+## Live screen on X11
 
-With Codex, every question includes the latest screenshot. With a Chat
-Completions server, Lookout sends the screenshot only if the model asks.
+Click **Live screen** and confirm sharing. Lookout captures your entire desktop
+locally about once a second for up to 10 minutes.
 
-Click **End** to end the session.
+With Codex, choose when to share the latest screenshot.
+
+- **On request** sends it only if Codex asks.
+- **Send with Enter** attaches it to every question you send with Enter or the arrow button.
+
+With a Chat Completions server, Lookout sends the screenshot only if the model asks.
+
+Press Ctrl+Enter to send text only. Click **Stop** to end sharing.
 
 ## Tasks
 
-In a session, ask for several steps at once, such as "Click Search, type Amsterdam, then press Enter". Lookout proposes one step at a time and you confirm each one. After each step it waits two seconds, reads the screen again and continues until the task is done or stuck, 25 steps have run, or you press Escape.
+With **Live screen** on, ask for several steps at once, such as "Click Search, type Amsterdam, then press Enter". Lookout proposes one step at a time and you confirm each one. After each step it waits two seconds, reads the screen again and continues until the task is done or stuck, 25 steps have run, or you press Escape. With **Ask with screen**, Lookout stops after one step.
 
-Each step opens its confirmation dialog by itself, also when another window has focus. In a text field that Lookout can read, Enter works only if the field has one line. In Chrome, Firefox and other known browsers, which expose no accessible field, Lookout clicks the marked spot and types or presses Enter with the keyboard after you confirm. Typed text must be whole words from your request.
+If another window covers Lookout after a click, bring Lookout back and click the step's button. In a text field that Lookout can read, Enter works only if the field has one line. In Chrome, Firefox and other known browsers, which expose no accessible field, Lookout clicks the marked spot and types or presses Enter with the keyboard after you confirm. Typed text must be whole words from your request.
