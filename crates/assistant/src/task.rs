@@ -1,4 +1,7 @@
-use crate::{Capture, Exchange, Frame, Input, Model, Point, Reply, TurnEvent, turn::run_turn};
+use crate::{
+    Capture, Exchange, Frame, Input, Model, Point, Reply, TurnEvent,
+    turn::{Turn, run_turn},
+};
 use std::{
     future::{Future, poll_fn},
     iter::once,
@@ -18,8 +21,14 @@ pub enum StepOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum StepKind {
+    Input(Input),
+    Open,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Step {
-    pub input: Input,
+    pub kind: StepKind,
     pub text: String,
     pub outcome: StepOutcome,
 }
@@ -56,12 +65,32 @@ pub trait Screen {
     type Source: Capture + Sync;
     fn source(&self) -> Option<&Self::Source>;
     fn act(&mut self, proposal: Proposal) -> impl Future<Output = StepOutcome> + Send;
+    fn open(&mut self, application: String) -> impl Future<Output = StepOutcome> + Send;
     fn refresh(&mut self) -> impl Future<Output = bool> + Send;
+}
+
+enum Planned {
+    Act(Proposal),
+    Open(String),
+}
+
+enum Finish {
+    Answered(Reply),
+    Ended(Ending),
+}
+
+impl Finish {
+    fn task(self, steps: Vec<Step>) -> Task {
+        match self {
+            Finish::Answered(reply) => answered(reply, steps),
+            Finish::Ended(ending) => end(ending, steps),
+        }
+    }
 }
 
 pub fn describe(steps: &[Step]) -> String {
     let lines = steps.iter().zip(1..).map(|(step, number)| {
-        let action = describe_action(&step.input, &step.text);
+        let action = describe_action(&step.kind, &step.text);
         let result = describe_outcome(step.outcome);
         format!("{number}. {action}: {result}")
     });
@@ -74,11 +103,12 @@ pub fn describe(steps: &[Step]) -> String {
     .join("\n")
 }
 
-fn describe_action(input: &Input, label: &str) -> String {
-    match input {
-        Input::Click => format!("click {label:?}"),
-        Input::Type(value) => format!("type {value:?} into {label:?}"),
-        Input::Enter => format!("press Enter in {label:?}"),
+fn describe_action(kind: &StepKind, text: &str) -> String {
+    match kind {
+        StepKind::Input(Input::Click) => format!("click {text:?}"),
+        StepKind::Input(Input::Type(value)) => format!("type {value:?} into {text:?}"),
+        StepKind::Input(Input::Enter) => format!("press Enter in {text:?}"),
+        StepKind::Open => format!("open {text:?}"),
     }
 }
 
@@ -103,24 +133,19 @@ pub(super) async fn run(
     let mut steps = Vec::new();
     loop {
         let turn = run_turn(model, screen.source(), history, question, &steps, emit);
-        let reply = match race(&mut stop, turn, false).await {
+        let planned = match race(&mut stop, turn, false).await {
             None => return end(Ending::Stopped, steps),
             Some(Err(error)) => return failed(&error, steps),
-            Some(Ok(reply)) => reply,
+            Some(Ok(turn)) => plan(turn, screen.source().is_some()),
         };
-        let proposal = match into_proposal(reply) {
-            Ok(proposal) => proposal,
-            Err(reply) => return answered(reply, steps),
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(finish) => return finish.task(steps),
         };
-        let (input, text) = (proposal.input.clone(), proposal.text.clone());
-        let Some(outcome) = race(&mut stop, screen.act(proposal), true).await else {
+        let Some(step) = race(&mut stop, take(screen, planned), true).await else {
             return end(Ending::Stopped, steps);
         };
-        steps.push(Step {
-            input,
-            text,
-            outcome,
-        });
+        steps.push(step);
         if let Some(ending) = ending_after_step(&steps) {
             return end(ending, steps);
         }
@@ -128,6 +153,42 @@ pub(super) async fn run(
             None => return end(Ending::Stopped, steps),
             Some(false) => return end(Ending::NoScreen, steps),
             Some(true) => {}
+        }
+    }
+}
+
+fn plan(turn: Turn, screen_available: bool) -> Result<Planned, Finish> {
+    match turn {
+        Turn::Open(_) if !screen_available => Err(Finish::Ended(Ending::NoScreen)),
+        Turn::Open(application) => Ok(Planned::Open(application)),
+        Turn::Reply(reply) => into_proposal(reply)
+            .map(Planned::Act)
+            .map_err(Finish::Answered),
+    }
+}
+
+async fn take(screen: &mut impl Screen, planned: Planned) -> Step {
+    match planned {
+        Planned::Act(proposal) => {
+            let (kind, text) = (
+                StepKind::Input(proposal.input.clone()),
+                proposal.text.clone(),
+            );
+            let outcome = screen.act(proposal).await;
+            Step {
+                kind,
+                text,
+                outcome,
+            }
+        }
+        Planned::Open(application) => {
+            let text = application.clone();
+            let outcome = screen.open(application).await;
+            Step {
+                kind: StepKind::Open,
+                text,
+                outcome,
+            }
         }
     }
 }

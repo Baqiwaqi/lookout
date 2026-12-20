@@ -299,3 +299,23 @@ fn interrupt_exits_single_question_and_piped_chat() {
         assert_eq!(output.stderr, b"Error: Cancelled\n");
     }
 }
+
+#[test]
+fn an_open_step_is_reported_as_not_carried_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = generated_png(dir.path());
+    let (mut command, server) = fixture();
+    let child = command
+        .args(["Open Chrome", "--image"])
+        .arg(&input)
+        .spawn()
+        .unwrap();
+    request(&server).reply(json!({"action":"open","application":"Chrome"}));
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "Error: Opening an application requires a task\n"
+    );
+}

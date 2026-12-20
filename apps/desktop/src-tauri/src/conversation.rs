@@ -102,7 +102,7 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use lookout::{
-        Capture, Decision, Ending, Exchange, Frame, Input, Point, Proposal, Reply, Step,
+        Capture, Decision, Ending, Exchange, Frame, Input, Point, Proposal, Reply, Step, StepKind,
         StepOutcome, View,
     };
     use std::{
@@ -166,6 +166,10 @@ mod tests {
             StepOutcome::Executed
         }
 
+        async fn open(&mut self, _: String) -> StepOutcome {
+            StepOutcome::Stale
+        }
+
         async fn refresh(&mut self) -> bool {
             self.shot.is_some()
         }
@@ -216,7 +220,7 @@ mod tests {
     fn executed(count: usize) -> Vec<Step> {
         (1..=count)
             .map(|number| Step {
-                input: Input::Click,
+                kind: StepKind::Input(Input::Click),
                 text: format!("Button {number}"),
                 outcome: StepOutcome::Executed,
             })

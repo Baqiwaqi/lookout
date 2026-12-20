@@ -27,20 +27,22 @@ pub struct LocalVision<'a> {
 }
 
 impl LocalVision<'_> {
-    async fn run_command(&self, body: &str, steps: &[Step], frame: &Frame) -> Result<Decision> {
-        let clause = match next_clause(body, steps) {
-            Ok(clause) => clause,
-            Err(answer) => return Ok(answer),
+    async fn run_command(&self, body: &str, steps: &[Step], view: View<'_>) -> Result<Decision> {
+        let (target, frame) = match (next_clause(body, steps), view) {
+            (Err(open @ Decision::Open(_)), _) => return Ok(open),
+            (Ok(target), View::Observed(frame)) => (target, frame),
+            (Err(answer), View::Observed(_)) => return Ok(answer),
+            _ => return Ok(Decision::Observe),
         };
         let words = recognize_words(frame).await;
-        if let Some(decision) = self.match_clause(frame, &clause, words.as_deref()) {
+        if let Some(decision) = self.match_clause(frame, &target, words.as_deref()) {
             return Ok(decision);
         }
-        Ok(match self.command_fallback(frame, clause.label).await? {
-            Some(point) => clause.propose(point),
+        Ok(match self.command_fallback(frame, target.label).await? {
+            Some(point) => target.propose(point),
             None => Decision::Stuck(format!(
                 "No matching label found for {:?}. Try the exact words on screen.",
-                clause.label
+                target.label
             )),
         })
     }
@@ -48,17 +50,17 @@ impl LocalVision<'_> {
     fn match_clause(
         &self,
         frame: &Frame,
-        clause: &Clause<'_>,
+        target: &Target<'_>,
         words: Option<&str>,
     ) -> Option<Decision> {
         let Some(words) = words else {
             return Some(Decision::Stuck(RECOGNITION_FAILED.into()));
         };
-        match self.find_visible(frame, words, clause.label) {
-            Match::One(point) => Some(clause.propose(point)),
+        match self.find_visible(frame, words, target.label) {
+            Match::One(point) => Some(target.propose(point)),
             Match::Many => Some(Decision::Stuck(format!(
                 "Several labels match {:?}. Try a more specific name.",
-                clause.label
+                target.label
             ))),
             Match::None => None,
         }
@@ -145,13 +147,11 @@ impl Model for LocalVision<'_> {
         steps: &[Step],
         view: View<'_>,
     ) -> Result<Decision> {
-        match view {
-            View::Available => Ok(Decision::Observe),
-            View::Observed(frame) => match command_body(question) {
-                Some(body) => self.run_command(body, steps, frame).await,
-                None => self.locate(question, frame).await,
-            },
-            View::Disabled => anyhow::bail!("Pointing requires a screenshot"),
+        match (view, command_body(question)) {
+            (View::Disabled, _) => anyhow::bail!("Pointing requires a screenshot"),
+            (_, Some(body)) => self.run_command(body, steps, view).await,
+            (View::Available, None) => Ok(Decision::Observe),
+            (View::Observed(frame), None) => self.locate(question, frame).await,
         }
     }
 }
@@ -167,6 +167,7 @@ enum Action<'a> {
     Click,
     Type(&'a str),
     Enter,
+    Open,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -175,14 +176,34 @@ struct Clause<'a> {
     action: Action<'a>,
 }
 
-impl Clause<'_> {
-    fn propose(&self, point: Point) -> Decision {
+impl<'a> Clause<'a> {
+    fn into_target(self) -> Result<Target<'a>, Decision> {
         let input = match self.action {
             Action::Click => Input::Click,
             Action::Type(text) => Input::Type(text.to_owned()),
             Action::Enter => Input::Enter,
+            Action::Open => return Err(Decision::Open(self.label.to_owned())),
         };
-        Decision::Propose(point, self.label.to_owned(), input)
+        Ok(Target {
+            label: self.label,
+            input,
+        })
+    }
+
+    fn field(&self) -> Option<&'a str> {
+        (self.action != Action::Open).then_some(self.label)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Target<'a> {
+    label: &'a str,
+    input: Input,
+}
+
+impl Target<'_> {
+    fn propose(&self, point: Point) -> Decision {
+        Decision::Propose(point, self.label.to_owned(), self.input.clone())
     }
 }
 
@@ -199,16 +220,17 @@ struct Word<'a> {
 fn command_body(question: &str) -> Option<&str> {
     let trimmed = question.trim();
     let body = trimmed.strip_suffix(['.', '!', '?']).unwrap_or(trimmed);
-    ["click ", "press ", "type "]
+    ["click ", "press ", "type ", "open "]
         .into_iter()
         .any(|prefix| strip_prefix_ignoring_case(body, prefix).is_some())
         .then_some(body)
 }
 
-fn next_clause<'a>(body: &'a str, steps: &[Step]) -> Result<Clause<'a>, Decision> {
+fn next_clause<'a>(body: &'a str, steps: &[Step]) -> Result<Target<'a>, Decision> {
     let clauses = parse_clauses(body).ok_or_else(|| {
         Decision::Answer(
-            "Use a command like: Click Search, type Amsterdam, then press Enter.".into(),
+            "Use a command like: Open Chrome, click Search, type Amsterdam, then press Enter."
+                .into(),
         )
     })?;
     let next = steps
@@ -218,7 +240,8 @@ fn next_clause<'a>(body: &'a str, steps: &[Step]) -> Result<Clause<'a>, Decision
     clauses
         .into_iter()
         .nth(next)
-        .ok_or_else(|| Decision::Answer("Done: all steps were confirmed.".into()))
+        .ok_or_else(|| Decision::Answer("Done: all steps were confirmed.".into()))?
+        .into_target()
 }
 
 fn parse_clauses(body: &str) -> Option<Vec<Clause<'_>>> {
@@ -274,6 +297,9 @@ fn parse_clause<'a>(raw: &'a str, previous: Option<&Clause<'a>>) -> Option<Claus
     if let Some(rest) = strip_prefix_ignoring_case(raw, "click ") {
         return parse_click(rest);
     }
+    if let Some(rest) = strip_prefix_ignoring_case(raw, "open ") {
+        return parse_open(rest);
+    }
     None
 }
 
@@ -287,7 +313,7 @@ fn parse_type<'a>(rest: &'a str, previous: Option<&Clause<'a>>) -> Option<Clause
     if !plain_line(text) {
         return None;
     }
-    let label = explicit_label.or_else(|| previous.map(|clause| clause.label))?;
+    let label = explicit_label.or_else(|| previous.and_then(Clause::field))?;
     Some(Clause {
         label,
         action: Action::Type(text),
@@ -333,9 +359,9 @@ fn parse_enter<'a>(rest: &'a str, previous: Option<&Clause<'a>>) -> Option<Optio
     let after_key = strip_prefix_ignoring_case(rest, "enter")
         .or_else(|| strip_prefix_ignoring_case(rest, "return"))?;
     if after_key.trim().is_empty() {
-        let label = previous.map(|clause| match clause.action {
-            Action::Type(text) => text,
-            Action::Click | Action::Enter => clause.label,
+        let label = previous.and_then(|clause| match clause.action {
+            Action::Type(text) => Some(text),
+            Action::Click | Action::Enter | Action::Open => clause.field(),
         });
         return Some(label.map(|label| Clause {
             label,
@@ -361,6 +387,13 @@ fn parse_click(rest: &str) -> Option<Clause<'_>> {
     Some(Clause {
         label: parse_target(rest)?,
         action: Action::Click,
+    })
+}
+
+fn parse_open(rest: &str) -> Option<Clause<'_>> {
+    Some(Clause {
+        label: parse_target(rest)?,
+        action: Action::Open,
     })
 }
 
@@ -514,6 +547,7 @@ fn target(question: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lookout::StepKind;
 
     const WORDS: &str =
         "5\t1\t1\t1\t1\t1\t100\t20\t30\t16\t98.2\tSave\n5\t1\t1\t1\t1\t2\t140\t20\t20\t16\t92\tAs";
@@ -549,7 +583,7 @@ mod tests {
 
     fn step(input: Input, text: &str, outcome: StepOutcome) -> Step {
         Step {
-            input,
+            kind: StepKind::Input(input),
             text: text.into(),
             outcome,
         }
@@ -759,7 +793,8 @@ mod tests {
         assert_eq!(
             next_clause("type x", &[]),
             Err(Decision::Answer(
-                "Use a command like: Click Search, type Amsterdam, then press Enter.".into()
+                "Use a command like: Open Chrome, click Search, type Amsterdam, then press Enter."
+                    .into()
             ))
         );
     }
@@ -801,5 +836,71 @@ mod tests {
             model.decide(&[], "Search", &[], View::Available).await,
             Ok(Decision::Observe)
         ));
+    }
+
+    #[test]
+    fn parses_an_open_clause_before_other_steps() {
+        assert_eq!(
+            parsed("Open Chrome, click Search, type Amsterdam, then press Enter"),
+            Some(vec![
+                clause("Chrome", Action::Open),
+                clause("Search", Action::Click),
+                clause("Search", Action::Type("Amsterdam")),
+                clause("Amsterdam", Action::Enter),
+            ])
+        );
+        assert_eq!(
+            parsed(r#"open "Visual Studio Code""#),
+            Some(vec![clause("Visual Studio Code", Action::Open)])
+        );
+    }
+
+    #[test]
+    fn rejects_open_without_a_name_and_steps_that_would_target_the_application() {
+        assert_eq!(parse_clauses("open"), None);
+        assert_eq!(parse_clauses("open  "), None);
+        assert_eq!(parse_clauses(r#"open "Chrome"#), None);
+        assert_eq!(parse_clauses(r#"open "Chrome" now"#), None);
+        assert_eq!(parse_clauses("open Chrome, type Amsterdam"), None);
+        assert_eq!(parse_clauses("open Chrome, press Enter"), None);
+    }
+
+    #[tokio::test]
+    async fn an_open_step_needs_no_screenshot_but_never_runs_without_screen_access() {
+        let exclude = Mutex::new(None);
+        let model = vision(&exclude);
+        let frame = blank_frame(300, 100);
+        let command = "Open Chrome, click Search.";
+        for view in [View::Available, View::Observed(&frame)] {
+            let decision = model.decide(&[], command, &[], view).await;
+            assert_eq!(decision.unwrap(), Decision::Open("Chrome".into()));
+        }
+        assert!(
+            model
+                .decide(&[], command, &[], View::Disabled)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_step_after_an_executed_open_observes_the_screen() {
+        let exclude = Mutex::new(None);
+        let model = vision(&exclude);
+        let command = "Open Chrome, click Search.";
+        let opened = [Step {
+            kind: StepKind::Open,
+            text: "Chrome".into(),
+            outcome: StepOutcome::Executed,
+        }];
+        let decision = model.decide(&[], command, &opened, View::Available).await;
+        assert_eq!(decision.unwrap(), Decision::Observe);
+        assert_eq!(
+            next_clause(command_body_of(command), &opened),
+            Ok(Target {
+                label: "Search",
+                input: Input::Click
+            })
+        );
     }
 }

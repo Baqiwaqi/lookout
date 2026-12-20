@@ -21,6 +21,10 @@ impl Model for FixtureModel {
             assert!(matches!(view, View::Available));
             return Ok(Decision::Answer("8".into()));
         }
+        if question == "Open Cabinet" && steps.is_empty() {
+            assert!(matches!(view, View::Available));
+            return Ok(Decision::Open("cabinet".into()));
+        }
         let frame = match view {
             View::Available => return Ok(Decision::Observe),
             View::Observed(frame) => frame,
@@ -28,6 +32,9 @@ impl Model for FixtureModel {
         };
         if question.starts_with("Click Search") {
             return Ok(self.search_task_decision(steps, frame));
+        }
+        if question == "Open Cabinet" {
+            return Ok(Decision::Answer("Cabinet is open".into()));
         }
         self.turn_decision(question, frame)
     }
@@ -136,6 +143,7 @@ async fn scenarios_start_fresh_and_follow_ups_use_text_history_and_a_new_image()
         "find-search",
         "general-question",
         "missing-button",
+        "open-task",
         "search-task",
     ];
     let mut scenarios = load_scenarios().await?;
@@ -146,7 +154,7 @@ async fn scenarios_start_fresh_and_follow_ups_use_text_history_and_a_new_image()
     assert!(
         report
             .format_summary()
-            .contains("Task steps 3/3   Task endings 1/1")
+            .contains("Task steps 4/4   Task endings 2/2")
     );
     Ok(())
 }

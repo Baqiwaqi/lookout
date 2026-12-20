@@ -1,7 +1,9 @@
 use crate::{
     Capture, Decision, Exchange, Frame, Input, Model, Point, Reply, Step, View, plain_line,
 };
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
+
+const MAX_APPLICATION_CHARS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEvent {
@@ -13,12 +15,28 @@ pub enum TurnEvent {
     Cancelled,
 }
 
+pub(super) enum Turn {
+    Reply(Reply),
+    Open(String),
+}
+
+impl Turn {
+    pub(super) fn into_reply(self) -> Result<Reply> {
+        match self {
+            Turn::Reply(reply) => Ok(reply),
+            Turn::Open(_) => bail!("Opening an application requires a task"),
+        }
+    }
+}
+
 pub async fn ask(
     model: &impl Model,
     source: Option<&impl Capture>,
     question: &str,
 ) -> Result<Reply> {
-    run_turn(model, source, &[], question, &[], &mut |_| {}).await
+    run_turn(model, source, &[], question, &[], &mut |_| {})
+        .await
+        .and_then(Turn::into_reply)
 }
 
 pub(super) async fn run_turn(
@@ -28,7 +46,7 @@ pub(super) async fn run_turn(
     question: &str,
     steps: &[Step],
     emit: &mut impl FnMut(TurnEvent),
-) -> Result<Reply> {
+) -> Result<Turn> {
     ensure!(!question.trim().is_empty(), "Empty question");
     let mut frame = None;
     if !steps.is_empty() {
@@ -39,19 +57,24 @@ pub(super) async fn run_turn(
         emit(TurnEvent::AskingModel {
             with_image: frame.is_some(),
         });
-        match model.decide(history, question, steps, view).await? {
+        let reply = match model.decide(history, question, steps, view).await? {
             Decision::Observe => {
                 ensure!(frame.is_none(), "Repeated observation refused");
                 frame = Some(capture(source, emit).await?);
+                continue;
             }
-            Decision::Answer(text) => return Ok(Reply::Answer(require_answer(text)?)),
-            Decision::Stuck(text) => return Ok(Reply::Stuck(require_answer(text)?)),
-            Decision::Point(point, text) => return highlight(frame, point, text, None),
+            Decision::Open(application) => {
+                return Ok(Turn::Open(require_application(&application)?));
+            }
+            Decision::Answer(text) => Reply::Answer(require_answer(text)?),
+            Decision::Stuck(text) => Reply::Stuck(require_answer(text)?),
+            Decision::Point(point, text) => highlight(frame, point, text, None)?,
             Decision::Propose(point, text, input) => {
                 require_quoted_typing(question, &input)?;
-                return highlight(frame, point, text, Some(input));
+                highlight(frame, point, text, Some(input))?
             }
-        }
+        };
+        return Ok(Turn::Reply(reply));
     }
 }
 
@@ -92,6 +115,15 @@ fn highlight(
         text,
         input,
     })
+}
+
+fn require_application(application: &str) -> Result<String> {
+    let name = application.trim();
+    ensure!(
+        plain_line(name) && name.chars().count() <= MAX_APPLICATION_CHARS,
+        "Opening requires one application name of at most {MAX_APPLICATION_CHARS} characters"
+    );
+    Ok(name.to_owned())
 }
 
 fn require_quoted_typing(question: &str, input: &Input) -> Result<()> {

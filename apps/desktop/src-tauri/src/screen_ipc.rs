@@ -165,6 +165,10 @@ impl Screen for DesktopScreen {
         self.await_review(result).await
     }
 
+    async fn open(&mut self, _: String) -> StepOutcome {
+        StepOutcome::Stale
+    }
+
     async fn refresh(&mut self) -> bool {
         self.source = None;
         let Sharing::Live(id) = self.sharing else {

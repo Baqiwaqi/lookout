@@ -37,15 +37,17 @@ enum Seen {
     Observed,
 }
 
+type Plan = fn(&[Step], View<'_>) -> Result<Decision>;
+
 struct Planner {
-    plan: fn(&[Step], View<'_>) -> Result<Decision>,
+    plan: Plan,
     seen: Mutex<Vec<(usize, Seen)>>,
     hang_at: Option<usize>,
     stop: Arc<AtomicBool>,
 }
 
 impl Planner {
-    fn new(plan: fn(&[Step], View<'_>) -> Result<Decision>) -> Self {
+    fn new(plan: Plan) -> Self {
         Self {
             plan,
             seen: Mutex::new(Vec::new()),
@@ -84,6 +86,7 @@ struct Desk {
     shot: Option<Shot>,
     outcomes: Vec<StepOutcome>,
     proposals: Vec<Proposal>,
+    opened: Vec<String>,
     refreshes: usize,
     refresh: bool,
     hang_act: Option<usize>,
@@ -98,6 +101,7 @@ impl Desk {
             shot: Some(Shot(AtomicUsize::new(0))),
             outcomes: outcomes.iter().rev().copied().collect(),
             proposals: Vec::new(),
+            opened: Vec::new(),
             refreshes: 0,
             refresh: true,
             hang_act: None,
@@ -129,6 +133,11 @@ impl Screen for Desk {
         if self.stop_in_act == Some(self.proposals.len()) {
             fire(&self.stop).await;
         }
+        self.outcomes.pop().unwrap_or(StepOutcome::Executed)
+    }
+
+    async fn open(&mut self, application: String) -> StepOutcome {
+        self.opened.push(application);
         self.outcomes.pop().unwrap_or(StepOutcome::Executed)
     }
 
@@ -211,7 +220,7 @@ fn click_then_answer(clicks: usize, steps: &[Step], view: View<'_>) -> Result<De
 fn executed(count: usize) -> Vec<Step> {
     (1..=count)
         .map(|number| Step {
-            input: Input::Click,
+            kind: StepKind::Input(Input::Click),
             text: format!("Button {number}"),
             outcome: StepOutcome::Executed,
         })
@@ -483,11 +492,11 @@ async fn typed_text_must_come_from_the_question_on_later_steps() {
     );
     assert!(describe(&task.steps).contains("Search box"));
     assert_eq!(
-        task.steps
-            .iter()
-            .map(|step| &step.input)
-            .collect::<Vec<_>>(),
-        [&Input::Click, &Input::Type("Amsterdam".into())]
+        task.steps.iter().map(|step| &step.kind).collect::<Vec<_>>(),
+        [
+            &StepKind::Input(Input::Click),
+            &StepKind::Input(Input::Type("Amsterdam".into()))
+        ]
     );
 }
 
@@ -683,24 +692,29 @@ fn tasks_can_run_on_another_thread() {
 fn describe_lists_each_step_with_its_checked_result() {
     let steps = [
         Step {
-            input: Input::Click,
+            kind: StepKind::Input(Input::Click),
             text: "Search".into(),
             outcome: StepOutcome::Executed,
         },
         Step {
-            input: Input::Type("Amsterdam".into()),
+            kind: StepKind::Input(Input::Type("Amsterdam".into())),
             text: "Search".into(),
             outcome: StepOutcome::Stale,
         },
         Step {
-            input: Input::Enter,
+            kind: StepKind::Input(Input::Enter),
             text: "Search".into(),
             outcome: StepOutcome::Unverified,
         },
         Step {
-            input: Input::Click,
+            kind: StepKind::Input(Input::Click),
             text: "Send \"now\"".into(),
             outcome: StepOutcome::Declined,
+        },
+        Step {
+            kind: StepKind::Open,
+            text: "Chrome".into(),
+            outcome: StepOutcome::Executed,
         },
     ];
     assert_eq!(
@@ -709,6 +723,115 @@ fn describe_lists_each_step_with_its_checked_result() {
          1. click \"Search\": executed\n\
          2. type \"Amsterdam\" into \"Search\": not executed because the target changed or was unavailable\n\
          3. press Enter in \"Search\": sent but not verified\n\
-         4. click \"Send \\\"now\\\"\": declined by the user"
+         4. click \"Send \\\"now\\\"\": declined by the user\n\
+         5. open \"Chrome\": executed"
     );
+}
+
+fn open_then_answer(steps: &[Step], _: View<'_>) -> Result<Decision> {
+    Ok(match steps.len() {
+        0 => Decision::Open("Chrome".into()),
+        _ => Decision::Answer("Opened".into()),
+    })
+}
+
+fn open_each_step(_: &[Step], _: View<'_>) -> Result<Decision> {
+    Ok(Decision::Open("Chrome".into()))
+}
+
+fn opened(outcome: StepOutcome) -> Step {
+    Step {
+        kind: StepKind::Open,
+        text: "Chrome".into(),
+        outcome,
+    }
+}
+
+#[tokio::test]
+async fn an_open_step_needs_no_observation_and_refreshes_the_screen() {
+    let model = Planner::new(open_then_answer);
+    let mut desk = Desk::new(&[]);
+    let mut session = Session::default();
+    let (task, events) = run(&mut session, &model, &mut desk, "Open Chrome", pending()).await;
+    assert_eq!(task.ending, Ending::Done);
+    assert_eq!(task.steps, [opened(StepOutcome::Executed)]);
+    assert_eq!(desk.opened, ["Chrome"]);
+    assert!(desk.proposals.is_empty());
+    assert_eq!(desk.refreshes, 1);
+    assert_eq!(desk.captures(), 1);
+    assert_eq!(model.seen(), [(0, Seen::Available), (1, Seen::Observed)]);
+    assert_eq!(events, [Started, TEXT, Capturing, IMAGE, Completed]);
+    assert!(
+        session.history()[0]
+            .answer
+            .ends_with("\n1. open \"Chrome\": executed")
+    );
+}
+
+#[tokio::test]
+async fn an_application_name_is_trimmed_and_may_have_sixty_four_characters() {
+    let valid: [Plan; 2] = [
+        |_, _| Ok(Decision::Open("  Chrome \t".into())),
+        |_, _| Ok(Decision::Open("a".repeat(64))),
+    ];
+    let mut desk = Desk::new(&[StepOutcome::Declined, StepOutcome::Declined]);
+    for plan in valid {
+        run_without_stop(&Planner::new(plan), &mut desk, "Open it").await;
+    }
+    assert_eq!(desk.opened, ["Chrome".to_owned(), "a".repeat(64)]);
+}
+
+#[tokio::test]
+async fn an_invalid_application_name_fails_the_task_before_opening() {
+    let invalid: [Plan; 5] = [
+        |_, _| Ok(Decision::Open(String::new())),
+        |_, _| Ok(Decision::Open("   ".into())),
+        |_, _| Ok(Decision::Open("Chrome\n--incognito".into())),
+        |_, _| Ok(Decision::Open("Chrome\u{2028}x".into())),
+        |_, _| Ok(Decision::Open("a".repeat(65))),
+    ];
+    for plan in invalid {
+        let mut desk = Desk::new(&[]);
+        let task = run_without_stop(&Planner::new(plan), &mut desk, "Open it").await;
+        assert_eq!(task.ending, Ending::Failed);
+        assert_eq!(
+            task.result,
+            "Opening requires one application name of at most 64 characters"
+        );
+        assert!(task.steps.is_empty());
+        assert!(desk.opened.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_open_step_without_screen_access_pauses_the_task() {
+    let mut desk = Desk::new(&[]);
+    desk.shot = None;
+    let model = Planner::new(open_each_step);
+    let task = run_without_stop(&model, &mut desk, "Open Chrome").await;
+    assert_eq!(task.ending, Ending::NoScreen);
+    assert!(task.steps.is_empty());
+    assert!(desk.opened.is_empty());
+    assert_eq!(model.seen(), [(0, Seen::Disabled)]);
+}
+
+#[tokio::test]
+async fn a_declined_open_step_ends_the_task() {
+    let mut desk = Desk::new(&[StepOutcome::Declined]);
+    let task = run_without_stop(&Planner::new(open_each_step), &mut desk, "Open Chrome").await;
+    assert_eq!(task.ending, Ending::Declined);
+    assert_eq!(task.steps, [opened(StepOutcome::Declined)]);
+    assert_eq!(desk.refreshes, 0);
+}
+
+#[tokio::test]
+async fn open_steps_count_toward_failures_and_the_budget() {
+    let mut desk = Desk::new(&[StepOutcome::Stale; MAX_FAILED_STEPS]);
+    let task = run_without_stop(&Planner::new(open_each_step), &mut desk, "Open Chrome").await;
+    assert_eq!(task.ending, Ending::Failures);
+    assert_eq!(desk.opened.len(), MAX_FAILED_STEPS);
+    let mut desk = Desk::new(&[]);
+    let task = run_without_stop(&Planner::new(open_each_step), &mut desk, "Open Chrome").await;
+    assert_eq!(task.ending, Ending::Budget);
+    assert_eq!(desk.opened.len(), MAX_STEPS);
 }

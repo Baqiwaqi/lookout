@@ -4,7 +4,8 @@ mod turn;
 
 pub use session::Session;
 pub use task::{
-    Ending, MAX_FAILED_STEPS, MAX_STEPS, Proposal, Screen, Step, StepOutcome, Task, describe,
+    Ending, MAX_FAILED_STEPS, MAX_STEPS, Proposal, Screen, Step, StepKind, StepOutcome, Task,
+    describe,
 };
 pub use turn::{TurnEvent, ask};
 
@@ -35,6 +36,7 @@ pub enum Input {
 pub enum Decision {
     Answer(String),
     Observe,
+    Open(String),
     Point(Point, String),
     Propose(Point, String, Input),
     Stuck(String),

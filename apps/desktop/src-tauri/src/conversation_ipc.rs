@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn the_step_count_includes_only_executed_steps() {
         let step = |outcome| Step {
-            input: lookout::Input::Click,
+            kind: lookout::StepKind::Input(lookout::Input::Click),
             text: "Pretty-print".into(),
             outcome,
         };

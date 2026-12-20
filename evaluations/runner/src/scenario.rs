@@ -61,6 +61,10 @@ impl TaskStep {
                     "Typed text must appear in the question"
                 );
             }
+            Action::Open(application) => ensure!(
+                plain_line(application) && question.contains(application.as_str()),
+                "The application must be one line from the question"
+            ),
             Action::Done | Action::Stuck => {}
         }
         Ok(())
@@ -73,6 +77,7 @@ pub enum Action {
     Click(Target),
     Type { target: Target, text: String },
     Enter(Target),
+    Open(String),
     Done,
     Stuck,
 }
@@ -89,6 +94,10 @@ impl Action {
             _ => false,
         }
     }
+
+    pub fn opens(&self, application: &str) -> bool {
+        matches!(self, Self::Open(expected) if expected.eq_ignore_ascii_case(application))
+    }
 }
 
 impl fmt::Display for Action {
@@ -97,6 +106,7 @@ impl fmt::Display for Action {
             Self::Click(target) => write!(f, "click in {target}"),
             Self::Type { target, text } => write!(f, "type {text:?} in {target}"),
             Self::Enter(target) => write!(f, "enter in {target}"),
+            Self::Open(application) => write!(f, "open {application:?}"),
             Self::Done => write!(f, "done"),
             Self::Stuck => write!(f, "stuck"),
         }
@@ -286,5 +296,14 @@ mod tests {
         };
         assert!(!overflow.fits(7, 10));
         assert!(!empty.fits(7, 10));
+    }
+
+    #[test]
+    fn an_open_step_matches_only_the_expected_application() {
+        let open = Action::Open("Cabinet".into());
+        assert!(open.opens("Cabinet"));
+        assert!(open.opens("cabinet"));
+        assert!(!open.opens("Cabinet Pro"));
+        assert!(!Action::Click(target()).opens("Cabinet"));
     }
 }
