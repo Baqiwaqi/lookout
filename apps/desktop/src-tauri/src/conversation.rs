@@ -6,7 +6,7 @@ use tokio::sync::watch;
 pub struct Conversation(Arc<Mutex<State>>);
 
 impl Conversation {
-    pub(crate) fn start(&self, id: u32, local: bool) -> Option<Turn> {
+    pub(crate) fn start(&self, id: u32) -> Option<Turn> {
         let mut state = self.0.lock().unwrap();
         if state.active.is_some() {
             return None;
@@ -15,12 +15,7 @@ impl Conversation {
         state.active = Some((id, cancel));
         Some(Turn {
             state: self.0.clone(),
-            local,
-            session: if local {
-                Session::default()
-            } else {
-                std::mem::take(&mut state.session)
-            },
+            session: std::mem::take(&mut state.session),
             cancelled,
         })
     }
@@ -36,7 +31,6 @@ impl Conversation {
 }
 
 pub(crate) struct Turn {
-    local: bool,
     state: Arc<Mutex<State>>,
     session: Session,
     cancelled: watch::Receiver<()>,
@@ -77,9 +71,7 @@ impl Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap();
-        if !self.local {
-            state.session = std::mem::take(&mut self.session);
-        }
+        state.session = std::mem::take(&mut self.session);
         state.active = None;
     }
 }
@@ -102,7 +94,7 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use lookout::{
-        Capture, Decision, Ending, Exchange, Frame, Input, Point, Proposal, Reply, Step,
+        Capture, Decision, Ending, Exchange, Frame, Input, Point, Proposal, Reply, Step, StepKind,
         StepOutcome, View,
     };
     use std::{
@@ -166,6 +158,10 @@ mod tests {
             StepOutcome::Executed
         }
 
+        async fn open(&mut self, _: String) -> StepOutcome {
+            StepOutcome::Stale
+        }
+
         async fn refresh(&mut self) -> bool {
             self.shot.is_some()
         }
@@ -216,7 +212,7 @@ mod tests {
     fn executed(count: usize) -> Vec<Step> {
         (1..=count)
             .map(|number| Step {
-                input: Input::Click,
+                kind: StepKind::Input(Input::Click),
                 text: format!("Button {number}"),
                 outcome: StepOutcome::Executed,
             })
@@ -228,7 +224,7 @@ mod tests {
         let chat = Conversation::default();
         let mut desk = Desk::shared();
         let outcome = chat
-            .start(1, false)
+            .start(1)
             .unwrap()
             .run(&Assistant, &mut desk, "Search")
             .await;
@@ -246,14 +242,14 @@ mod tests {
         assert!(desk.proposals.is_empty());
 
         let outcome = chat
-            .start(2, false)
+            .start(2)
             .unwrap()
             .run(&Assistant, &mut Desk::default(), "Observe anyway")
             .await;
         assert_eq!(outcome.task.ending, Ending::Failed);
         assert!(!outcome.capturing);
         let outcome = chat
-            .start(3, false)
+            .start(3)
             .unwrap()
             .run(&Assistant, &mut Desk::default(), "Follow up")
             .await;
@@ -268,26 +264,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_questions_neither_receive_nor_change_agent_history() {
-        let chat = Conversation::default();
-        chat.start(1, false)
-            .unwrap()
-            .run(&Assistant, &mut Desk::shared(), "Search")
-            .await;
-        let local = chat.start(2, true).unwrap();
-        assert!(local.session.history().is_empty());
-        local.run(&Assistant, &mut Desk::shared(), "General").await;
-        let remote = chat.start(3, false).unwrap();
-        assert_eq!(remote.session.history().len(), 1);
-        assert_eq!(remote.session.history()[0].question, "Search");
-    }
-
-    #[tokio::test]
     async fn consent_alone_does_not_capture() {
         let chat = Conversation::default();
         let mut desk = Desk::shared();
         let outcome = chat
-            .start(1, false)
+            .start(1)
             .unwrap()
             .run(&Assistant, &mut desk, "General")
             .await;
@@ -307,7 +288,7 @@ mod tests {
         let chat = Conversation::default();
         let mut desk = Desk::shared();
         let outcome = chat
-            .start(1, false)
+            .start(1)
             .unwrap()
             .run(&Assistant, &mut desk, "Send it")
             .await;
@@ -318,7 +299,7 @@ mod tests {
         assert_eq!(desk.proposals.len(), 2);
         assert_eq!(desk.captures(), 3);
         let outcome = chat
-            .start(2, false)
+            .start(2)
             .unwrap()
             .run(&Assistant, &mut Desk::default(), "Follow up")
             .await;
@@ -337,17 +318,17 @@ mod tests {
             reviewing: Some(reviewing),
             ..Desk::shared()
         };
-        let turn = chat.start(1, false).unwrap();
+        let turn = chat.start(1).unwrap();
         let (outcome, ()) = tokio::join!(turn.run(&Assistant, &mut desk, "Send it"), async {
             reviewed.await.unwrap();
-            assert!(chat.start(2, false).is_none());
+            assert!(chat.start(2).is_none());
             chat.cancel(Some(1));
         });
         assert_eq!(outcome.task.ending, Ending::Stopped);
         assert_eq!(outcome.task.steps, executed(1));
         assert_eq!(desk.proposals.len(), 2);
         let outcome = chat
-            .start(2, false)
+            .start(2)
             .unwrap()
             .run(&Assistant, &mut Desk::default(), "Follow up")
             .await;
@@ -363,20 +344,20 @@ mod tests {
     #[tokio::test]
     async fn stop_targets_only_the_pending_turn_and_preserves_prior_history() {
         let chat = Conversation::default();
-        chat.start(1, false)
+        chat.start(1)
             .unwrap()
             .run(&Assistant, &mut Desk::shared(), "Search")
             .await;
-        let turn = chat.start(2, false).unwrap();
+        let turn = chat.start(2).unwrap();
         let mut desk = Desk::shared();
         let (outcome, ()) = tokio::join!(biased; turn.run(&Assistant, &mut desk, "Wait"), async {
-            assert!(chat.start(3, false).is_none());
+            assert!(chat.start(3).is_none());
             chat.cancel(Some(2));
-            assert!(chat.start(3, false).is_none());
+            assert!(chat.start(3).is_none());
         });
         assert_eq!(outcome.task.ending, Ending::Stopped);
         assert!(outcome.task.steps.is_empty());
-        let next = chat.start(3, false).unwrap();
+        let next = chat.start(3).unwrap();
         chat.cancel(Some(2));
         let outcome = next
             .run(&Assistant, &mut Desk::default(), "Follow up")

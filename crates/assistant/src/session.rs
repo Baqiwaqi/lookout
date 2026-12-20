@@ -1,6 +1,6 @@
 use crate::{
     Capture, Ending, Exchange, Model, Reply, Screen, Task, TurnEvent, describe, task,
-    turn::run_turn,
+    turn::{Turn, run_turn},
 };
 use anyhow::Result;
 use std::future::Future;
@@ -34,7 +34,8 @@ impl Session {
             &[],
             &mut progress.emit,
         )
-        .await;
+        .await
+        .and_then(Turn::into_reply);
         let event = match &result {
             Ok(reply) => {
                 self.remember(question, reply.text());

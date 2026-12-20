@@ -68,7 +68,7 @@ History excludes images and coordinates. A reply or highlight label may contain 
 | [apps/desktop/src-tauri](apps/desktop/README.md#run-the-window) | Opens the Linux desktop window and embeds the webview. |
 | [evaluations/runner](evaluations/runner/src/main.rs) | Runs [scenarios](evaluations/scenarios) through the assistant and [scores replies](evaluations/runner/src/report.rs). |
 
-The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies. The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
+The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies.
 
 ## Extend the assistant
 

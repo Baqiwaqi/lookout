@@ -9,7 +9,7 @@ use std::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Scenario {
+pub(crate) struct Scenario {
     #[serde(skip)]
     pub name: String,
     #[serde(default)]
@@ -20,7 +20,7 @@ pub struct Scenario {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Task {
+pub(crate) struct Task {
     pub question: String,
     pub steps: Vec<TaskStep>,
 }
@@ -41,7 +41,7 @@ impl Task {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TaskStep {
+pub(crate) struct TaskStep {
     pub image: PathBuf,
     pub expect: Action,
 }
@@ -61,6 +61,10 @@ impl TaskStep {
                     "Typed text must appear in the question"
                 );
             }
+            Action::Open(application) => ensure!(
+                plain_line(application) && question.contains(application.as_str()),
+                "The application must be one line from the question"
+            ),
             Action::Done | Action::Stuck => {}
         }
         Ok(())
@@ -69,16 +73,17 @@ impl TaskStep {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Action {
+pub(crate) enum Action {
     Click(Target),
     Type { target: Target, text: String },
     Enter(Target),
+    Open(String),
     Done,
     Stuck,
 }
 
 impl Action {
-    pub fn matches(&self, proposal: &Proposal) -> bool {
+    pub(crate) fn matches(&self, proposal: &Proposal) -> bool {
         match (self, &proposal.input) {
             (Self::Click(target), Input::Click) | (Self::Enter(target), Input::Enter) => {
                 target.contains(&proposal.point)
@@ -89,6 +94,10 @@ impl Action {
             _ => false,
         }
     }
+
+    pub(crate) fn opens(&self, application: &str) -> bool {
+        matches!(self, Self::Open(expected) if expected.eq_ignore_ascii_case(application))
+    }
 }
 
 impl fmt::Display for Action {
@@ -97,6 +106,7 @@ impl fmt::Display for Action {
             Self::Click(target) => write!(f, "click in {target}"),
             Self::Type { target, text } => write!(f, "type {text:?} in {target}"),
             Self::Enter(target) => write!(f, "enter in {target}"),
+            Self::Open(application) => write!(f, "open {application:?}"),
             Self::Done => write!(f, "done"),
             Self::Stuck => write!(f, "stuck"),
         }
@@ -105,7 +115,7 @@ impl fmt::Display for Action {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Turn {
+pub(crate) struct Turn {
     pub question: String,
     pub image: PathBuf,
     pub expect_observation: bool,
@@ -129,7 +139,7 @@ impl Turn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Expected {
+pub(crate) enum Expected {
     Point(Target),
     Answer(String),
 }
@@ -145,7 +155,7 @@ impl fmt::Display for Expected {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Target {
+pub(crate) struct Target {
     x: u32,
     y: u32,
     width: u32,
@@ -153,7 +163,7 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn contains(&self, point: &Point) -> bool {
+    pub(crate) fn contains(&self, point: &Point) -> bool {
         (self.x..self.x + self.width).contains(&point.x)
             && (self.y..self.y + self.height).contains(&point.y)
     }
@@ -186,7 +196,7 @@ impl fmt::Display for Target {
     }
 }
 
-pub async fn load_scenarios() -> Result<Vec<Scenario>> {
+pub(crate) async fn load_scenarios() -> Result<Vec<Scenario>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scenarios");
     let mut scenarios = Vec::new();
     for entry in fs::read_dir(&root)? {
@@ -286,5 +296,14 @@ mod tests {
         };
         assert!(!overflow.fits(7, 10));
         assert!(!empty.fits(7, 10));
+    }
+
+    #[test]
+    fn an_open_step_matches_only_the_expected_application() {
+        let open = Action::Open("Cabinet".into());
+        assert!(open.opens("Cabinet"));
+        assert!(open.opens("cabinet"));
+        assert!(!open.opens("Cabinet Pro"));
+        assert!(!Action::Click(target()).opens("Cabinet"));
     }
 }

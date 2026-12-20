@@ -1,3 +1,5 @@
+pub mod agent;
+mod applications;
 mod atspi_text;
 pub mod click_confirmation;
 pub mod click_ipc;
@@ -18,7 +20,7 @@ mod x11_keys;
 mod tests {
     use crate::{
         click_ipc::InputAction,
-        conversation_ipc::{AskErrorCode, AskOutcome, AskRequest, TaskEnding},
+        conversation_ipc::{AgentInfo, AskErrorCode, AskOutcome, AskRequest, TaskEnding},
         dictation_ipc::DictationOutcome,
         live_screen_ipc::LiveStatus,
         speech::Language,
@@ -39,6 +41,7 @@ mod tests {
                 TaskEnding::decl(&config),
                 LiveStatus::decl(&config),
                 InputAction::decl(&config),
+                AgentInfo::decl(&config),
             ],
         );
         check_bindings(

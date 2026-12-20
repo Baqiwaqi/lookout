@@ -6,7 +6,8 @@ mod push_to_talk;
 pub mod transcribe;
 
 pub use dictation::Dictation;
-pub(crate) use preferences::{Language, Preferences};
+pub use preferences::Language;
+pub(crate) use preferences::Preferences;
 pub(crate) use push_to_talk::dictate;
 
 const SAMPLE_RATE: u32 = 16_000;

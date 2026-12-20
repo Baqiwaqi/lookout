@@ -1,9 +1,9 @@
 use crate::{
+    agent::Agent,
     click_ipc::Clicks,
-    conversation_ipc::Agent,
     desktop_overlay,
     live_screen::{DURATION, Delivery, LiveScreen},
-    screen_consent,
+    screen_consent::{self, Recipient},
 };
 use gtk::{gdk, prelude::*};
 use lookout_inference::CodexTurn;
@@ -17,19 +17,15 @@ use tokio::sync::mpsc;
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiveStatus {
-    Ready { seconds: u32, direct: bool },
+    Ready { seconds: u32 },
     Ended,
     Failed,
 }
 
 #[tauri::command]
-pub fn start_live(
-    window: Window,
-    local: bool,
-    status: Channel<LiveStatus>,
-) -> Result<bool, &'static str> {
+pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &'static str> {
     if !gdk::Display::default().is_some_and(|display| display.backend().is_x11()) {
-        return Err("Live screen requires X11.");
+        return Err("A session requires X11.");
     }
     let parent = window
         .gtk_window()
@@ -37,15 +33,15 @@ pub fn start_live(
     if !window.is_focused().unwrap_or(false) {
         return Ok(false);
     }
-    let Some(delivery) = ask_consent(&window, &parent, local)? else {
-        return Ok(false);
-    };
-    if !parent.is_mapped() {
+    let agent = window.state::<Agent>();
+    let recipient = recipient(agent.inner()).ok_or("No model is configured.")?;
+    if !screen_consent::start_session(&parent, &recipient) || !parent.is_mapped() {
         return Ok(false);
     }
+    let delivery = delivery(&recipient);
     window.state::<Clicks>().clear();
     desktop_overlay::dismiss();
-    begin_sharing(window, status, local, delivery)?;
+    begin_sharing(window, status, delivery)?;
     Ok(true)
 }
 
@@ -56,27 +52,25 @@ pub fn stop_live(live: tauri::State<'_, LiveScreen>, clicks: tauri::State<'_, Cl
     desktop_overlay::dismiss();
 }
 
-fn ask_consent(
-    window: &Window,
-    parent: &gtk::ApplicationWindow,
-    local: bool,
-) -> Result<Option<Delivery>, &'static str> {
-    if local {
-        return Ok(screen_consent::local(parent, true).then_some(Delivery::OnRequest));
+fn recipient(agent: &Agent) -> Option<Recipient<'_>> {
+    match agent {
+        Agent::Codex => Some(Recipient::Codex),
+        Agent::Chat { server, .. } => Some(Recipient::Chat { server }),
+        Agent::Local { .. } => Some(Recipient::Local),
+        Agent::Unconfigured => None,
     }
-    let agent = window.state::<Agent>();
-    let server = agent.server().ok_or("Choose a model first.")?;
-    Ok(screen_consent::confirm_live(
-        parent,
-        server,
-        matches!(agent.inner(), Agent::Codex),
-    ))
+}
+
+fn delivery(recipient: &Recipient) -> Delivery {
+    match recipient {
+        Recipient::Codex => Delivery::WithQuestion,
+        Recipient::Chat { .. } | Recipient::Local => Delivery::OnRequest,
+    }
 }
 
 fn begin_sharing(
     window: Window,
     status: Channel<LiveStatus>,
-    local: bool,
     delivery: Delivery,
 ) -> Result<(), &'static str> {
     let id = status.id();
@@ -85,15 +79,15 @@ fn begin_sharing(
     let direct = delivery == Delivery::WithQuestion;
     let mut stopped = window
         .state::<LiveScreen>()
-        .begin(id, start, local, direct.then_some(queue))
-        .ok_or("Live screen is already on.")?;
+        .begin(id, start, direct.then_some(queue))
+        .ok_or("A session is already running.")?;
     tauri::async_runtime::spawn(async move {
         let live = window.state::<LiveScreen>();
         let end = tokio::select! {
             biased;
             _ = stopped.changed() => LiveStatus::Ended,
             _ = tokio::time::sleep_until((start + DURATION).into()) => LiveStatus::Ended,
-            result = sample_frames(&live, &status, start, direct) => result,
+            result = sample_frames(&live, &status, start) => result,
             _ = prepare_direct_turns(sender), if direct => LiveStatus::Ended,
         };
         live.stop(Some(id));
@@ -106,7 +100,6 @@ async fn sample_frames(
     live: &LiveScreen,
     status: &Channel<LiveStatus>,
     start: Instant,
-    direct: bool,
 ) -> LiveStatus {
     let capture = X11Capture::default();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -123,7 +116,7 @@ async fn sample_frames(
         }
         let seconds = u32::try_from(DURATION.as_secs().saturating_sub(start.elapsed().as_secs()))
             .unwrap_or(0);
-        if status.send(LiveStatus::Ready { seconds, direct }).is_err() {
+        if status.send(LiveStatus::Ready { seconds }).is_err() {
             return LiveStatus::Ended;
         }
     }
@@ -141,5 +134,17 @@ async fn prepare_direct_turns(sender: mpsc::Sender<CodexTurn>) {
             Ok(Ok(turn)) => turn,
             _ => CodexTurn::direct(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_codex_receives_an_image_with_every_request() {
+        assert!(delivery(&Recipient::Codex) == Delivery::WithQuestion);
+        assert!(delivery(&Recipient::Chat { server: "fixture" }) == Delivery::OnRequest);
+        assert!(delivery(&Recipient::Local) == Delivery::OnRequest);
     }
 }

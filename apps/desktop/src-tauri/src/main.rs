@@ -1,4 +1,5 @@
 use lookout_desktop::{
+    agent::Agent,
     click_ipc::{self, Clicks},
     conversation::Conversation,
     conversation_ipc, dictation_ipc,
@@ -32,22 +33,18 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
         .manage(Conversation::default())
-        .manage(Clicks::default())
+        .manage(<Clicks>::default())
         .manage(<LiveScreen>::default())
         .on_page_load(|webview, _| {
             webview.state::<LiveScreen>().stop(None);
             webview.state::<Clicks>().clear();
         })
-        .manage(conversation_ipc::Agent::configured())
-        .manage(conversation_ipc::LocalModel::configured())
+        .manage(Agent::configured())
         .on_window_event(stop_activity_on_window_event)
         .invoke_handler(tauri::generate_handler![
             click_ipc::review_input,
-            conversation_ipc::agent_name,
-            conversation_ipc::ask,
-            conversation_ipc::ask_with_screen,
+            conversation_ipc::agent,
             conversation_ipc::ask_live,
-            conversation_ipc::point_locally,
             live_screen_ipc::start_live,
             live_screen_ipc::stop_live,
             conversation_ipc::stop,

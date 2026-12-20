@@ -1,8 +1,10 @@
 use crate::{
+    agent::Agent,
+    applications::{self, Application},
     click_ipc::{Clicks, InputAction, Target},
-    conversation_ipc::{AskOutcome, Sharing},
+    conversation_ipc::AskOutcome,
     desktop_overlay::{self, Layout},
-    live_screen::{LiveScreen, SETTLE},
+    live_screen::{LiveScreen, OPEN_SETTLE},
 };
 use lookout::{Frame, Input, Point, Proposal, Screen, StepOutcome};
 use lookout_observation::DesktopCapture;
@@ -11,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{Manager, UserAttentionType, Window, ipc::Channel};
+use tauri::{Manager, Window, ipc::Channel};
 use tokio::sync::{oneshot, watch};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -31,11 +33,10 @@ impl Highlight {
 pub(crate) struct DesktopScreen {
     pub window: Window,
     pub outcome: Channel<AskOutcome>,
-    pub sharing: Sharing,
-    pub local: bool,
+    pub live: u32,
     pub layout: Option<Layout>,
     pub source: Option<Arc<DesktopCapture>>,
-    pub revoked: Option<watch::Receiver<()>>,
+    pub revoked: watch::Receiver<()>,
     pub steps: u32,
     pub exclude: Arc<Mutex<Option<[f64; 4]>>>,
 }
@@ -52,14 +53,8 @@ impl DesktopScreen {
             && let Some(size) = capture.original_size()
             && let Some(position) = layout.locate(size, &highlight.point, highlight.frame_size())
         {
-            let live = match self.sharing {
-                Sharing::Live(id) => Some((id, self.local)),
-                _ => None,
-            };
-            target = Target::prepare(&layout, capture, &highlight, live);
-            let check =
-                self.sharing
-                    .target_check(&self.window, self.local, capture, &highlight.point);
+            target = Target::prepare(&layout, capture, &highlight, self.live);
+            let check = self.target_check(capture, &highlight.point);
             let parent = self.window.clone();
             let _ = self.window.run_on_main_thread(move || {
                 if let Ok(gtk) = parent.gtk_window() {
@@ -84,12 +79,27 @@ impl DesktopScreen {
         (marker, click_id)
     }
 
-    fn request_attention_if_unfocused(&self) {
-        if !self.window.is_focused().unwrap_or(false) {
-            let _ = self
-                .window
-                .request_user_attention(Some(UserAttentionType::Informational));
+    fn target_check(&self, capture: &DesktopCapture, point: &Point) -> impl Fn() -> bool + use<> {
+        let target = capture.target_patch(point);
+        let host = self.window.clone();
+        let live = self.live;
+        move || {
+            let frame = host.state::<LiveScreen>().latest(live, Instant::now());
+            matches!((&target, frame), (Some(patch), Some(frame)) if patch.matches(&frame))
         }
+    }
+
+    async fn show_step(
+        &self,
+        step: AskOutcome,
+        offered: bool,
+        result: oneshot::Receiver<StepOutcome>,
+    ) -> StepOutcome {
+        let _ = self.outcome.send(step);
+        if !offered {
+            return StepOutcome::Stale;
+        }
+        self.await_review(result).await
     }
 
     async fn await_review(&self, result: oneshot::Receiver<StepOutcome>) -> StepOutcome {
@@ -108,9 +118,7 @@ impl DesktopScreen {
     }
 
     fn live_ended(&self) -> bool {
-        self.revoked
-            .as_ref()
-            .is_some_and(|revoked| revoked.has_changed().is_err())
+        self.revoked.has_changed().is_err()
     }
 
     async fn window_bounds(&self) -> Option<[f64; 4]> {
@@ -151,33 +159,46 @@ impl Screen for DesktopScreen {
             .present(Highlight { frame, point }, Some(input), Some(report))
             .await;
         let offered = click_id.is_some();
-        let _ = self.outcome.send(AskOutcome::Step {
+        let step = AskOutcome::Step {
             number: self.steps,
             text,
             marker,
             click_id,
             proposal: action,
+        };
+        self.show_step(step, offered, result).await
+    }
+
+    async fn open(&mut self, application: String) -> StepOutcome {
+        self.steps += 1;
+        let resolved = find_application(application.clone()).await;
+        let (report, result) = oneshot::channel();
+        let click_id = resolved.clone().and_then(|found| {
+            self.window
+                .state::<Clicks>()
+                .offer_open(self.outcome.id(), found, report)
         });
-        self.request_attention_if_unfocused();
-        if !offered {
-            return StepOutcome::Stale;
-        }
-        self.await_review(result).await
+        let offered = click_id.is_some();
+        let step = AskOutcome::Step {
+            number: self.steps,
+            text: applications::open_text(resolved.as_ref(), &application),
+            marker: None,
+            click_id,
+            proposal: InputAction::Open,
+        };
+        self.show_step(step, offered, result).await
     }
 
     async fn refresh(&mut self) -> bool {
         self.source = None;
-        let Sharing::Live(id) = self.sharing else {
-            return false;
-        };
-        let deadline = Instant::now() + SETTLE + FRAME_WAIT;
+        let deadline = Instant::now() + OPEN_SETTLE + FRAME_WAIT;
         loop {
-            let frame =
-                self.window
-                    .state::<LiveScreen>()
-                    .next_frame(id, Instant::now(), self.local);
+            let frame = self
+                .window
+                .state::<LiveScreen>()
+                .next_frame(self.live, Instant::now());
             if let Some(frame) = frame {
-                if self.local {
+                if self.window.state::<Agent>().local() {
                     let bounds = self.window_bounds().await;
                     *self.exclude.lock().unwrap() = bounds;
                 }
@@ -207,4 +228,13 @@ impl Drop for Abandon {
             let _ = self.window.run_on_main_thread(desktop_overlay::dismiss);
         }
     }
+}
+
+async fn find_application(requested: String) -> Option<Application> {
+    tokio::task::spawn_blocking(move || {
+        applications::resolve(applications::installed(), &requested)
+    })
+    .await
+    .ok()
+    .flatten()
 }

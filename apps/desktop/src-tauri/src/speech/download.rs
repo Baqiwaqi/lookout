@@ -8,7 +8,7 @@ const NETWORK: &str = "Download failed. Check your connection and try again.";
 const STORAGE: &str = "Could not save this model. Check available disk space.";
 const INVALID: &str = "The downloaded model failed verification.";
 
-pub async fn install(
+pub(crate) async fn install(
     root: &Path,
     model: &Model,
     progress: impl Fn(u32),

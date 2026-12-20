@@ -1,5 +1,5 @@
 use super::*;
-use lookout::{Input, Point, StepOutcome};
+use lookout::{Input, Point, StepKind, StepOutcome};
 use std::{fs, sync::Arc};
 use tokio::process::Command;
 
@@ -104,7 +104,7 @@ fn earlier_history() -> [Exchange; 1] {
 
 fn executed(input: Input, text: &str) -> Step {
     Step {
-        input,
+        kind: StepKind::Input(input),
         text: text.to_owned(),
         outcome: StepOutcome::Executed,
     }
@@ -140,6 +140,10 @@ fn click_reply() -> Value {
 
 fn enter_reply() -> Value {
     json!({"point":{"x":8,"y":2},"text":"Search","action":"enter","type_text":null,"stuck":false})
+}
+
+fn open_reply() -> Value {
+    json!({"point":null,"text":"Chrome","action":"open","type_text":null,"stuck":false})
 }
 
 fn stuck_reply() -> Value {
@@ -345,7 +349,7 @@ async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
     assert_eq!(sent[3]["params"]["sandbox"], "read-only");
     assert_eq!(
         sent[5]["params"]["outputSchema"]["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", null])
+        json!(["click", "type", "enter", "open", null])
     );
     assert_eq!(image_count(&sent), 1);
     assert_eq!(sent.len(), 8);
@@ -369,7 +373,7 @@ async fn continuation_without_pending_state_opens_a_fresh_thread() {
     assert_eq!(image_count(&sent), 1);
     assert_eq!(
         sent[5]["params"]["outputSchema"]["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", null])
+        json!(["click", "type", "enter", "open", null])
     );
 }
 
@@ -440,10 +444,10 @@ fn accepts_a_stuck_reply_with_or_without_a_screen() {
 }
 
 #[test]
-fn schema_offers_only_click_type_and_enter() {
+fn schema_offers_only_click_type_enter_and_open() {
     assert_eq!(
         screen_reply::schema()["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", null])
+        json!(["click", "type", "enter", "open", null])
     );
 }
 
@@ -464,6 +468,10 @@ fn rejects_unsupported_or_inconsistent_input_proposals() {
         (&stuck, "point", json!({"x":1,"y":1})),
         (&stuck, "action", json!("click")),
         (&stuck, "type_text", json!("extra")),
+        (&open_reply(), "point", json!({"x":1,"y":1})),
+        (&open_reply(), "type_text", json!("--incognito")),
+        (&open_reply(), "stuck", json!(true)),
+        (&open_reply(), "application", json!("Chrome")),
     ] {
         let mut bad = base.clone();
         bad[key] = value;
@@ -484,5 +492,36 @@ fn earlier_omits_empty_history() {
     assert_eq!(
         screen_reply::earlier(&history).as_deref(),
         Some("Earlier exchanges: [{\"answer\":\"Two\",\"question\":\"One\"}]\n")
+    );
+}
+
+#[test]
+fn proposes_opening_an_application_with_or_without_a_screen() {
+    let frame = frame(9, 3, vec![1]);
+    let open = open_reply().to_string();
+    for view in [View::Available, View::Observed(&frame)] {
+        assert_eq!(
+            screen_reply::parse(&open, view).unwrap(),
+            Decision::Open("Chrome".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_available_screen_turn_can_open_an_application_without_observing() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = started_turn(true, &final_answer(open_reply()), "", log.path()).await;
+    let codex = CodexTurn::new(|_| panic!("No proposal should stream"));
+    assert_eq!(
+        codex.listen(turn, View::Available).await.unwrap(),
+        Decision::Open("Chrome".to_owned())
+    );
+    let sent = requests(log.path());
+    assert_eq!(image_count(&sent), 0);
+    assert!(
+        sent[3]["params"]["baseInstructions"]
+            .as_str()
+            .unwrap()
+            .ends_with(screen_reply::OPEN_RULE)
     );
 }

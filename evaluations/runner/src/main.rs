@@ -7,7 +7,7 @@ use lookout::{Model, Proposal, Screen, Session, StepOutcome, TurnEvent};
 use lookout_inference::Chat;
 use lookout_observation::Source;
 use report::Report;
-use scenario::{Scenario, Task, TaskStep, load_scenarios};
+use scenario::{Action, Scenario, Task, TaskStep, load_scenarios};
 use std::{process::ExitCode, time::Instant};
 
 #[derive(Parser)]
@@ -44,6 +44,19 @@ impl<'a> Frames<'a> {
             matched: Vec::new(),
         }
     }
+
+    fn record(&mut self, expected: impl FnOnce(&Action) -> bool) -> StepOutcome {
+        let matched = self
+            .steps
+            .get(self.index)
+            .is_some_and(|step| expected(&step.expect));
+        self.matched.push(matched);
+        if matched {
+            StepOutcome::Executed
+        } else {
+            StepOutcome::Declined
+        }
+    }
 }
 
 impl Screen for Frames<'_> {
@@ -54,16 +67,11 @@ impl Screen for Frames<'_> {
     }
 
     async fn act(&mut self, proposal: Proposal) -> StepOutcome {
-        let matched = self
-            .steps
-            .get(self.index)
-            .is_some_and(|step| step.expect.matches(&proposal));
-        self.matched.push(matched);
-        if matched {
-            StepOutcome::Executed
-        } else {
-            StepOutcome::Declined
-        }
+        self.record(|expect| expect.matches(&proposal))
+    }
+
+    async fn open(&mut self, application: String) -> StepOutcome {
+        self.record(|expect| expect.opens(&application))
     }
 
     async fn refresh(&mut self) -> bool {

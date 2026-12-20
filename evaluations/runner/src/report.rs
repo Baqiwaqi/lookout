@@ -4,7 +4,7 @@ use lookout::{Ending, Reply, Task};
 use std::{fmt, time::Duration};
 
 #[derive(Default)]
-pub struct Report {
+pub(crate) struct Report {
     scenarios: Count,
     turns: Count,
     points: Count,
@@ -17,7 +17,7 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn record_turn(
+    pub(crate) fn record_turn(
         &mut self,
         name: &str,
         turn: &Turn,
@@ -44,7 +44,7 @@ impl Report {
         passed
     }
 
-    pub fn record_task(
+    pub(crate) fn record_task(
         &mut self,
         name: &str,
         steps: &[TaskStep],
@@ -78,15 +78,15 @@ impl Report {
         passed
     }
 
-    pub fn record_scenario(&mut self, passed: bool) {
+    pub(crate) fn record_scenario(&mut self, passed: bool) {
         self.scenarios.record(passed);
     }
 
-    pub fn passed(&self) -> bool {
+    pub(crate) fn passed(&self) -> bool {
         self.scenarios.passed == self.scenarios.total
     }
 
-    pub fn print_summary(&self) {
+    pub(crate) fn print_summary(&self) {
         print!("{}", self.format_summary());
     }
 

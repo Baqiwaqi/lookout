@@ -8,6 +8,7 @@ fn desktop_logic_modules(source: &Path) -> io::Result<Vec<PathBuf>> {
     let mut modules = vec![
         source.join("conversation.rs"),
         source.join("click_confirmation.rs"),
+        source.join("applications.rs"),
     ];
     for entry in source.join("speech").read_dir()? {
         let path = entry?.path();

@@ -1,0 +1,15 @@
+{
+  "task": {
+    "question": "Open Cabinet",
+    "steps": [
+      {
+        "image": "desktop.png",
+        "expect": { "open": "Cabinet" }
+      },
+      {
+        "image": "cabinet.png",
+        "expect": "done"
+      }
+    ]
+  }
+}

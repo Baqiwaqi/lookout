@@ -17,7 +17,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub fn current() -> Option<Self> {
+    pub(crate) fn current() -> Option<Self> {
         let display = gdk::Display::default()?;
         if !display.backend().is_x11()
             || !display.supports_input_shapes()
@@ -37,7 +37,7 @@ impl Layout {
         Some(Self { monitors, scale })
     }
 
-    pub fn window_bounds(&self, parent: &gtk::ApplicationWindow) -> Option<[f64; 4]> {
+    pub(crate) fn window_bounds(&self, parent: &gtk::ApplicationWindow) -> Option<[f64; 4]> {
         let (width, height) = self.extent()?;
         let (width, height) = (f64::from(width), f64::from(height));
         let (x, y) = parent.position();
@@ -50,7 +50,7 @@ impl Layout {
         ])
     }
 
-    pub fn input_point(
+    pub(crate) fn input_point(
         &self,
         size: (u32, u32),
         point: &Point,
@@ -68,7 +68,7 @@ impl Layout {
         Some(DesktopPoint { x, y })
     }
 
-    pub fn locate(
+    pub(crate) fn locate(
         &self,
         size: (u32, u32),
         point: &Point,
@@ -107,12 +107,12 @@ pub(crate) fn show(
     parent: &gtk::ApplicationWindow,
     layout: Layout,
     (x, y): (i32, i32),
-    check: Option<impl Fn() -> bool + 'static>,
+    check: impl Fn() -> bool + 'static,
 ) {
     if Layout::current().as_ref() != Some(&layout)
         || !parent.is_mapped()
         || covers_target(parent, x, y)
-        || check.as_ref().is_some_and(|current| !current())
+        || !check()
     {
         return;
     }
@@ -125,9 +125,7 @@ pub(crate) fn show(
     dismiss();
     let popup = marker_window(parent, &shape, (x, y));
     ACTIVE.with(|active| active.set(Some(&popup)));
-    if let Some(current) = check {
-        close_when_stale(&popup, current);
-    }
+    close_when_stale(&popup, check);
     close_when_covered_or_expired(parent, popup, screen, (x, y));
 }
 

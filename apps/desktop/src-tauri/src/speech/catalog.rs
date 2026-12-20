@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub struct Model {
+pub(crate) struct Model {
     pub id: &'static str,
     pub name: &'static str,
     pub file: &'static str,
@@ -10,18 +10,18 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn path(&self, root: &Path) -> PathBuf {
+    pub(crate) fn path(&self, root: &Path) -> PathBuf {
         root.join(self.file)
     }
 
-    pub fn installed(&self, root: &Path) -> bool {
+    pub(crate) fn installed(&self, root: &Path) -> bool {
         self.path(root)
             .metadata()
             .is_ok_and(|file| file.is_file() && file.len() == u64::from(self.bytes))
     }
 }
 
-pub const MODELS: &[Model] = &[
+pub(crate) const MODELS: &[Model] = &[
     Model {
         id: "cohere-transcribe-2.0-nano",
         name: "Cohere Transcribe 2 Nano",
@@ -64,7 +64,7 @@ pub const MODELS: &[Model] = &[
     },
 ];
 
-pub fn find(id: &str) -> Result<&'static Model, &'static str> {
+pub(crate) fn find(id: &str) -> Result<&'static Model, &'static str> {
     MODELS
         .iter()
         .find(|model| model.id == id)

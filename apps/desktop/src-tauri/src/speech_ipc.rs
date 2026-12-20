@@ -6,7 +6,7 @@ use tokio::sync::watch;
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct SpeechModel {
+pub(crate) struct SpeechModel {
     id: &'static str,
     name: &'static str,
     bytes: u32,

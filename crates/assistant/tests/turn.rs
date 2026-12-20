@@ -325,3 +325,17 @@ async fn stuck_needs_a_reason_and_is_remembered() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn opening_an_application_outside_a_task_fails_the_turn() {
+    let source = Screen(AtomicUsize::new(0));
+    let open = Script(|_| Decision::Open("Chrome".into()));
+    let mut session = Session::default();
+    let error = session
+        .ask(&open, Some(&source), "Open Chrome", |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Opening an application requires a task");
+    assert!(session.history().is_empty());
+    assert!(ask(&open, Some(&source), "Open Chrome").await.is_err());
+}

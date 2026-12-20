@@ -24,7 +24,7 @@ pub(crate) struct X11Click {
 }
 
 impl X11Click {
-    pub fn open(patch: ClickPatch) -> Option<Self> {
+    pub(crate) fn open(patch: ClickPatch) -> Option<Self> {
         let (connection, index) = x11rb::connect(None).ok()?;
         connection.xtest_get_version(2, 2).ok()?.reply().ok()?;
         let root = connection.setup().roots.get(index)?.root;
@@ -36,7 +36,7 @@ impl X11Click {
         })
     }
 
-    pub fn identify(&self, point: DesktopPoint) -> Option<Control> {
+    pub(crate) fn identify(&self, point: DesktopPoint) -> Option<Control> {
         let x = point.x.try_into().ok()?;
         let y = point.y.try_into().ok()?;
         let mut window = self.root;
@@ -61,7 +61,7 @@ impl X11Click {
         None
     }
 
-    pub fn owner(&self, control: &Control, scale: i32) -> Option<Owner> {
+    pub(crate) fn owner(&self, control: &Control, scale: i32) -> Option<Owner> {
         let atom = self
             .connection
             .intern_atom(true, b"_NET_WM_PID")
@@ -84,7 +84,7 @@ impl X11Click {
         None
     }
 
-    pub fn execute(
+    pub(crate) fn execute(
         &mut self,
         approval: &mut ClickConfirmation,
         id: ProposalId,
