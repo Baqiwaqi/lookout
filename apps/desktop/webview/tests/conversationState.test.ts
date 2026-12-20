@@ -12,7 +12,6 @@ import {
   reviewFailed,
   reviewed,
   stepRow,
-  unavailable,
   type Answer,
 } from "../src/conversation/conversationState.ts";
 
@@ -138,7 +137,7 @@ await test("step rows wait for the dialog, then show the review result", () => {
   assert.deepEqual(stepRow(item, confirming, true), { state: "failed", text: "Not carried out" });
   assert.deepEqual(stepRow({ ...item, clickId: null }, undefined, false), {
     state: "failed",
-    text: unavailable,
+    text: "Not available. It needs a visible target on X11.",
   });
 });
 

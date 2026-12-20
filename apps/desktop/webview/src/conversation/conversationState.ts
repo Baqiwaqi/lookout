@@ -35,7 +35,7 @@ export const confirming: ReviewStatus = {
 
 export const expired: ReviewStatus = { state: "failed", text: "Target expired. Ask again." };
 
-export const unavailable = "Not available. It needs a visible target on X11.";
+const unavailable = "Not available. It needs a visible target on X11.";
 
 type Ending = TaskEnding | "stopped";
 

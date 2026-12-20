@@ -33,7 +33,13 @@
   },
   "overrides": [
     {
-      "files": ["tools/webview-imports.ts"],
+      "files": [
+        "tools/webview-imports.ts",
+        "tools/module-graph.ts",
+        "tools/unreachable-files.ts",
+        "tools/unused-css-classes.ts",
+        "tools/unused-exports.ts"
+      ],
       "rules": {
         "typescript/prefer-readonly-parameter-types": "off"
       }
