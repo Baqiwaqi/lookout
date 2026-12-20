@@ -1,6 +1,6 @@
 import * as React from "react";
-import { Reply } from "./conversation/Reply";
-import { Conversation, type Answer } from "./conversation/Conversation";
+import { Reply, useReview } from "./conversation/Reply";
+import { Conversation, type Answer, type Ending } from "./conversation/Conversation";
 import { LiveScreen, useLiveScreen, type Live } from "./conversation/LiveScreen";
 import { agentName, dismissOverlay } from "./conversation/conversation.ipc";
 import { closeWindow, resizeWindow } from "./window.ipc";
@@ -191,6 +191,21 @@ function Welcome({ canDictate, mode }: { readonly canDictate: boolean; readonly 
 function useReplies() {
   const [preview, setPreview] = React.useState("");
   const [answer, setAnswer] = React.useState<Answer | null>(null);
+  const review = useReview(answer?.clickId ?? null);
+  function onAnswer(next: Answer) {
+    setAnswer(next);
+    if (next.clickId !== null && next.proposal !== null && document.hasFocus()) {
+      review.start(next.clickId, next.proposal);
+    }
+  }
+  function onEnded(ending: Ending) {
+    if (ending === "stopped") dismissOverlay();
+    setAnswer(
+      (current) =>
+        current &&
+        (current.ending === null ? { ...current, clickId: null, proposal: null, ending } : current),
+    );
+  }
   function onDelta(delta: string | null) {
     setPreview((current) => (delta === null ? "" : current + delta));
   }
@@ -210,7 +225,9 @@ function useReplies() {
     preview,
     answer,
     onDelta,
-    onAnswer: setAnswer,
+    onAnswer,
+    onEnded,
+    review,
     dismiss,
     invalidateClick,
     compactHeight,
@@ -219,12 +236,11 @@ function useReplies() {
 }
 
 export function Lookout() {
-  const { preview, answer, onDelta, onAnswer, dismiss, invalidateClick, compactHeight, clear } =
-    useReplies();
+  const replies = useReplies();
+  const { preview, answer, dismiss, invalidateClick, compactHeight, clear } = replies;
   const library = useSpeechModels();
   const mode = useMode(clear, invalidateClick);
 
-  const { live } = mode;
   const [settings, showSettings] = React.useState(false);
   function toggleSettings() {
     showSettings(!settings);
@@ -244,7 +260,7 @@ export function Lookout() {
             {preview}
           </output>
         ) : answer ? (
-          <Reply local={mode.local} answer={answer} dismiss={dismiss} />
+          <Reply local={mode.local} answer={answer} dismiss={dismiss} review={replies.review} />
         ) : (
           expanded && <Welcome mode={mode} canDictate={canDictate} />
         )}
@@ -256,13 +272,14 @@ export function Lookout() {
             if (value) invalidateClick();
             mode.setPending(value);
           }}
-          liveId={live.ready?.id ?? null}
-          direct={live.ready?.direct ?? false}
-          liveError={live.error}
+          liveId={mode.live.ready?.id ?? null}
+          direct={mode.live.ready?.direct ?? false}
+          liveError={mode.live.error}
           expanded={expanded}
           dismiss={dismiss}
-          onAnswer={onAnswer}
-          onDelta={onDelta}
+          onAnswer={replies.onAnswer}
+          onEnded={replies.onEnded}
+          onDelta={replies.onDelta}
         />
       </section>
     </main>

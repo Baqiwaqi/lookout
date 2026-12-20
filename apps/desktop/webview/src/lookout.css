@@ -394,3 +394,15 @@ h1 {
 .input-result {
   line-height: 24px;
 }
+
+.task-steps {
+  margin: 0 0 6px;
+  padding-left: 20px;
+  color: #b6bfbc;
+}
+
+.task-step,
+.task-ending {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
