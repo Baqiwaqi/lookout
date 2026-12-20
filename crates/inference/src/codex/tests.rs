@@ -9,6 +9,7 @@ const FINAL: &str = r#"{"method":"item/started","params":{"threadId":"t","turnId
 {"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"u","itemId":"a","delta":"Done"}}
 {"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","phase":"final_answer","id":"a","text":"Done"}}}
 {"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#;
+const CONTINUED_QUESTION: &str = "Click Search, type Budget, then press Enter";
 
 fn fake_server(status: &str, events: &str, after_image: &str, log: &std::path::Path) -> AppServer {
     let mut command = Command::new("sh");
@@ -35,27 +36,29 @@ fn fake_server(status: &str, events: &str, after_image: &str, log: &std::path::P
     AppServer::spawn(command).unwrap()
 }
 
-async fn fixture(
-    screen: bool,
+async fn started_turn(
+    can_observe: bool,
     events: &str,
     after_image: &str,
     log: &std::path::Path,
 ) -> ActiveTurn {
-    Thread::open(fake_server("disabled", events, after_image, log), screen)
-        .await
-        .unwrap()
-        .start(
-            &[],
-            "Which file?",
-            &[],
-            if screen {
-                View::Available
-            } else {
-                View::Disabled
-            },
-        )
-        .await
-        .unwrap()
+    Thread::open(
+        fake_server("disabled", events, after_image, log),
+        can_observe,
+    )
+    .await
+    .unwrap()
+    .start(&[], "Which file?", &[], view_for(can_observe))
+    .await
+    .unwrap()
+}
+
+fn view_for(can_observe: bool) -> View<'static> {
+    if can_observe {
+        View::Available
+    } else {
+        View::Disabled
+    }
 }
 
 fn requests(log: &std::path::Path) -> Vec<Value> {
@@ -74,28 +77,128 @@ fn image_count(sent: &[Value]) -> usize {
         .count()
 }
 
-#[tokio::test]
-async fn returns_the_frame_only_to_the_requesting_turn_without_streaming_json() {
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let turn = fixture(
-        true,
-        SCREEN,
-        &final_answer(json!({"text":"Done","point":null})),
-        log.path(),
+fn final_answer(value: Value) -> String {
+    FINAL.replace(
+        r#""text":"Done""#,
+        &format!(r#""text":{}"#, json!(value.to_string())),
     )
-    .await;
+}
+
+fn frame(width: u32, height: u32, png: Vec<u8>) -> Frame {
+    Frame { width, height, png }
+}
+
+fn recording_codex() -> (CodexTurn, Arc<Mutex<String>>) {
     let stream = Arc::new(Mutex::new(String::new()));
     let output = stream.clone();
     let codex = CodexTurn::new(move |chunk| output.lock().unwrap().push_str(chunk));
+    (codex, stream)
+}
+
+fn earlier_history() -> [Exchange; 1] {
+    [Exchange {
+        question: "Earlier".to_owned(),
+        answer: "Reply".to_owned(),
+    }]
+}
+
+fn executed(input: Input, text: &str) -> Step {
+    Step {
+        input,
+        text: text.to_owned(),
+        outcome: StepOutcome::Executed,
+    }
+}
+
+fn clicked_and_typed() -> [Step; 2] {
+    [
+        executed(Input::Click, "Search"),
+        executed(Input::Type("Budget".to_owned()), "Search"),
+    ]
+}
+
+async fn continue_without_pending_state(frame: &Frame, log: &std::path::Path) -> Decision {
+    let events = final_answer(json!({
+        "point":{"x":8,"y":2},"text":"Search","action":"enter","type_text":null,"stuck":false
+    }));
+    let codex = CodexTurn::new(|_| panic!("No proposal should stream"));
+    codex
+        .advance_with(
+            &earlier_history(),
+            CONTINUED_QUESTION,
+            &clicked_and_typed(),
+            View::Observed(frame),
+            || Ok(fake_server("disabled", &events, "", log)),
+        )
+        .await
+        .unwrap()
+}
+
+fn click_reply() -> Value {
+    json!({"point":{"x":8,"y":2},"text":"Search","action":"click","type_text":null})
+}
+
+fn enter_reply() -> Value {
+    json!({"point":{"x":8,"y":2},"text":"Search","action":"enter","type_text":null,"stuck":false})
+}
+
+fn stuck_reply() -> Value {
+    json!({"point":null,"text":"No matching field","action":null,"type_text":null,"stuck":true})
+}
+
+#[tokio::test]
+async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let server = fake_server("connected", FINAL, FINAL, log.path());
+    assert!(Thread::open(server, true).await.is_err());
+    let sent = requests(log.path());
+    assert_eq!(
+        sent[3]["params"]["config"]["mcp_servers"]["extra"],
+        json!({"enabled": false})
+    );
+    assert!(sent.iter().all(|m| m["method"] != "turn/start"));
+}
+
+#[tokio::test]
+async fn text_only_turns_stream_plain_answers() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = started_turn(false, FINAL, "", log.path()).await;
+    let (codex, stream) = recording_codex();
+    let reply = codex.listen(turn, View::Disabled).await.unwrap();
+    assert!(matches!(reply, Decision::Answer(text) if text == "Done"));
+    assert_eq!(*stream.lock().unwrap(), "Done");
+    assert!(
+        requests(log.path())[5]["params"]
+            .get("outputSchema")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn failed_turn_cannot_commit_a_partial_answer() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let turn = started_turn(
+        false,
+        &FINAL.replace("\"completed\"", "\"failed\""),
+        FINAL,
+        log.path(),
+    )
+    .await;
+    let codex = CodexTurn::new(|_| {});
+    assert!(codex.listen(turn, View::Disabled).await.is_err());
+}
+
+#[tokio::test]
+async fn returns_the_frame_only_to_the_requesting_turn_without_streaming_json() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let answer = final_answer(json!({"text":"Done","point":null}));
+    let turn = started_turn(true, SCREEN, &answer, log.path()).await;
+    let (codex, stream) = recording_codex();
     assert!(matches!(
         codex.listen(turn, View::Available).await.unwrap(),
         Decision::Observe
     ));
-    let frame = Frame {
-        width: 1,
-        height: 1,
-        png: vec![1, 2, 3],
-    };
+    let frame = frame(1, 1, vec![1, 2, 3]);
     let answer = codex
         .decide(&[], "Which file?", &[], View::Observed(&frame))
         .await
@@ -128,14 +231,9 @@ async fn rejects_unapproved_or_unrelated_requests() {
         (true, SCREEN.replace("{}", r#"{"path":"file"}"#)),
     ] {
         let log = tempfile::NamedTempFile::new().unwrap();
-        let turn = fixture(available, &event, FINAL, log.path()).await;
+        let turn = started_turn(available, &event, FINAL, log.path()).await;
         let codex = CodexTurn::new(|_| panic!());
-        let view = if available {
-            View::Available
-        } else {
-            View::Disabled
-        };
-        assert!(codex.listen(turn, view).await.is_err());
+        assert!(codex.listen(turn, view_for(available)).await.is_err());
         let sent = requests(log.path());
         assert_eq!(sent.len(), 6);
         if !available {
@@ -145,33 +243,15 @@ async fn rejects_unapproved_or_unrelated_requests() {
 }
 
 #[tokio::test]
-async fn failed_turn_cannot_commit_a_partial_answer() {
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let turn = fixture(
-        false,
-        &FINAL.replace("\"completed\"", "\"failed\""),
-        FINAL,
-        log.path(),
-    )
-    .await;
-    let codex = CodexTurn::new(|_| {});
-    assert!(codex.listen(turn, View::Disabled).await.is_err());
-}
-
-#[tokio::test]
 async fn refuses_a_second_screen_request_in_the_same_turn() {
     let log = tempfile::NamedTempFile::new().unwrap();
-    let turn = fixture(true, SCREEN, SCREEN, log.path()).await;
+    let turn = started_turn(true, SCREEN, SCREEN, log.path()).await;
     let codex = CodexTurn::new(|_| panic!());
     assert!(matches!(
         codex.listen(turn, View::Available).await.unwrap(),
         Decision::Observe
     ));
-    let frame = Frame {
-        width: 1,
-        height: 1,
-        png: vec![1, 2, 3],
-    };
+    let frame = frame(1, 1, vec![1, 2, 3]);
     let result = codex
         .decide(&[], "Which file?", &[], View::Observed(&frame))
         .await;
@@ -184,49 +264,8 @@ async fn refuses_a_second_screen_request_in_the_same_turn() {
 }
 
 #[tokio::test]
-async fn withholds_the_question_if_a_configured_tool_server_remains_active() {
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let server = fake_server("connected", FINAL, FINAL, log.path());
-    assert!(Thread::open(server, true).await.is_err());
-    let sent = requests(log.path());
-    assert_eq!(
-        sent[3]["params"]["config"]["mcp_servers"]["extra"],
-        json!({"enabled": false})
-    );
-    assert!(sent.iter().all(|m| m["method"] != "turn/start"));
-}
-
-fn final_answer(value: Value) -> String {
-    FINAL.replace(
-        r#""text":"Done""#,
-        &format!(r#""text":{}"#, json!(value.to_string())),
-    )
-}
-
-#[tokio::test]
-async fn text_only_turns_stream_plain_answers() {
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let turn = fixture(false, FINAL, "", log.path()).await;
-    let stream = Arc::new(Mutex::new(String::new()));
-    let output = stream.clone();
-    let codex = CodexTurn::new(move |chunk| output.lock().unwrap().push_str(chunk));
-    let reply = codex.listen(turn, View::Disabled).await.unwrap();
-    assert!(matches!(reply, Decision::Answer(text) if text == "Done"));
-    assert_eq!(*stream.lock().unwrap(), "Done");
-    assert!(
-        requests(log.path())[5]["params"]
-            .get("outputSchema")
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn direct_screen_turn_uses_one_request_for_image_point_and_answer() {
-    let frame = Frame {
-        width: 9,
-        height: 3,
-        png: vec![1, 2, 3],
-    };
+    let frame = frame(9, 3, vec![1, 2, 3]);
     let log = tempfile::NamedTempFile::new().unwrap();
     let events = final_answer(json!({"point":{"x":8,"y":2},"text":"Done"}));
     let thread = Thread::open(fake_server("disabled", &events, "", log.path()), false)
@@ -263,37 +302,13 @@ async fn direct_screen_turn_uses_one_request_for_image_point_and_answer() {
     assert_eq!(params["input"][2]["url"], "data:image/png;base64,AQID");
 }
 
-#[test]
-fn rejects_unobserved_invalid_or_duplicate_markers() {
-    let frame = Frame {
-        width: 9,
-        height: 3,
-        png: vec![1],
-    };
-    let valid = r#"{"point":{"x":8,"y":2},"text":"Here"}"#;
-    assert!(screen_reply::parse(valid, View::Available).is_err());
-    for bad in [
-        valid.replace("8", "9"),
-        valid.replace("2", "-1"),
-        valid.replace("2", r#"2,"click":true"#),
-        valid.replace(r#""point":"#, r#""point":null,"point":"#),
-        valid.replace("2", "3"),
-    ] {
-        assert!(screen_reply::parse(&bad, View::Observed(&frame)).is_err());
-    }
-}
-
 #[tokio::test]
 async fn screen_turn_must_complete_before_showing_the_ring() {
     let log = tempfile::NamedTempFile::new().unwrap();
-    let frame = Frame {
-        width: 9,
-        height: 3,
-        png: vec![1],
-    };
+    let frame = frame(9, 3, vec![1]);
     let events = final_answer(json!({"point":{"x":8,"y":2},"text":"Here"}))
         .replace(r#""status":"completed""#, r#""status":"failed""#);
-    let turn = fixture(true, &events, "", log.path()).await;
+    let turn = started_turn(true, &events, "", log.path()).await;
     assert!(
         CodexTurn::new(|_| panic!())
             .listen(turn, View::Observed(&frame))
@@ -308,17 +323,13 @@ async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
     let answer = final_answer(json!({
         "point":{"x":8,"y":2}, "text":"Search", "action":"type", "type_text":"Amsterdam"
     }));
-    let turn = fixture(true, SCREEN, &answer, log.path()).await;
+    let turn = started_turn(true, SCREEN, &answer, log.path()).await;
     let codex = CodexTurn::new(|_| panic!("No proposal should stream"));
     assert!(matches!(
         codex.listen(turn, View::Available).await.unwrap(),
         Decision::Observe
     ));
-    let frame = Frame {
-        width: 9,
-        height: 3,
-        png: vec![1],
-    };
+    let frame = frame(9, 3, vec![1]);
     let reply = codex
         .decide(&[], "Type Amsterdam", &[], View::Observed(&frame))
         .await
@@ -340,39 +351,107 @@ async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
     assert_eq!(sent.len(), 8);
 }
 
-#[test]
-fn accepts_only_supported_input_on_a_visible_point() {
-    let frame = Frame {
-        width: 9,
-        height: 3,
-        png: vec![1],
-    };
-    let view = View::Observed(&frame);
-    let click = json!({"point":{"x":8,"y":2},"text":"Search","action":"click","type_text":null});
+#[tokio::test]
+async fn continuation_without_pending_state_opens_a_fresh_thread() {
+    let frame = frame(9, 3, vec![1, 2, 3]);
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let reply = continue_without_pending_state(&frame, log.path()).await;
     assert!(matches!(
-        screen_reply::parse(&click.to_string(), view).unwrap(),
+        reply,
+        Decision::Propose(Point { x: 8, y: 2 }, text, Input::Enter) if text == "Search"
+    ));
+    let sent = requests(log.path());
+    assert_eq!(sent.len(), 6);
+    assert_eq!(sent[3]["method"], "thread/start");
+    assert_eq!(sent[3]["params"]["ephemeral"], true);
+    assert!(sent[3]["params"].get("dynamicTools").is_none());
+    assert_eq!(sent[5]["method"], "turn/start");
+    assert_eq!(image_count(&sent), 1);
+    assert_eq!(
+        sent[5]["params"]["outputSchema"]["properties"]["action"]["enum"],
+        json!(["click", "type", "enter", null])
+    );
+}
+
+#[tokio::test]
+async fn continuation_sends_history_question_step_log_and_screen() {
+    let frame = frame(9, 3, vec![1, 2, 3]);
+    let log = tempfile::NamedTempFile::new().unwrap();
+    continue_without_pending_state(&frame, log.path()).await;
+    let sent = requests(log.path());
+    let input = sent[5]["params"]["input"].as_array().unwrap();
+    assert_eq!(input.len(), 5);
+    assert_eq!(
+        input[0]["text"],
+        screen_reply::earlier(&earlier_history()).unwrap()
+    );
+    assert_eq!(input[1]["text"], CONTINUED_QUESTION);
+    assert_eq!(input[2]["text"], lookout::describe(&clicked_and_typed()));
+    assert_eq!(input[3]["text"], screen_reply::instructions(&frame));
+    assert_eq!(input[4]["url"], "data:image/png;base64,AQID");
+}
+
+#[test]
+fn rejects_unobserved_invalid_or_duplicate_markers() {
+    let frame = frame(9, 3, vec![1]);
+    let valid = r#"{"point":{"x":8,"y":2},"text":"Here"}"#;
+    assert!(screen_reply::parse(valid, View::Available).is_err());
+    for bad in [
+        valid.replace("8", "9"),
+        valid.replace("2", "-1"),
+        valid.replace("2", r#"2,"click":true"#),
+        valid.replace(r#""point":"#, r#""point":null,"point":"#),
+        valid.replace("2", "3"),
+    ] {
+        assert!(screen_reply::parse(&bad, View::Observed(&frame)).is_err());
+    }
+}
+
+#[test]
+fn proposes_click_and_enter_only_on_an_observed_screen() {
+    let frame = frame(9, 3, vec![1]);
+    let view = View::Observed(&frame);
+    let click = click_reply().to_string();
+    assert!(matches!(
+        screen_reply::parse(&click, view).unwrap(),
         Decision::Propose(Point { x: 8, y: 2 }, _, Input::Click)
     ));
-    assert!(screen_reply::parse(&click.to_string(), View::Available).is_err());
-    let enter = json!({"point":{"x":8,"y":2},"text":"Search","action":"enter","type_text":null,"stuck":false});
+    assert!(screen_reply::parse(&click, View::Available).is_err());
+    let enter = enter_reply().to_string();
     assert!(matches!(
-        screen_reply::parse(&enter.to_string(), view).unwrap(),
+        screen_reply::parse(&enter, view).unwrap(),
         Decision::Propose(Point { x: 8, y: 2 }, _, Input::Enter)
     ));
-    assert!(screen_reply::parse(&enter.to_string(), View::Available).is_err());
-    let stuck = json!({"point":null,"text":"No matching field","action":null,"type_text":null,"stuck":true});
+    assert!(screen_reply::parse(&enter, View::Available).is_err());
+}
+
+#[test]
+fn accepts_a_stuck_reply_with_or_without_a_screen() {
+    let frame = frame(9, 3, vec![1]);
+    let stuck = stuck_reply().to_string();
     assert!(matches!(
-        screen_reply::parse(&stuck.to_string(), view).unwrap(),
+        screen_reply::parse(&stuck, View::Observed(&frame)).unwrap(),
         Decision::Stuck(text) if text == "No matching field"
     ));
     assert!(matches!(
-        screen_reply::parse(&stuck.to_string(), View::Available).unwrap(),
+        screen_reply::parse(&stuck, View::Available).unwrap(),
         Decision::Stuck(text) if text == "No matching field"
     ));
+}
+
+#[test]
+fn schema_offers_only_click_type_and_enter() {
     assert_eq!(
         screen_reply::schema()["properties"]["action"]["enum"],
         json!(["click", "type", "enter", null])
     );
+}
+
+#[test]
+fn rejects_unsupported_or_inconsistent_input_proposals() {
+    let frame = frame(9, 3, vec![1]);
+    let view = View::Observed(&frame);
+    let (click, enter, stuck) = (click_reply(), enter_reply(), stuck_reply());
     for (base, key, value) in [
         (&click, "point", Value::Null),
         (&click, "point", json!({"x":9,"y":2})),
@@ -393,66 +472,6 @@ fn accepts_only_supported_input_on_a_visible_point() {
             "{bad}"
         );
     }
-}
-
-#[tokio::test]
-async fn continuation_without_pending_state_opens_a_fresh_thread_with_step_log() {
-    let frame = Frame {
-        width: 9,
-        height: 3,
-        png: vec![1, 2, 3],
-    };
-    let history = [Exchange {
-        question: "Earlier".to_owned(),
-        answer: "Reply".to_owned(),
-    }];
-    let steps = [
-        Step {
-            input: Input::Click,
-            text: "Search".to_owned(),
-            outcome: StepOutcome::Executed,
-        },
-        Step {
-            input: Input::Type("Budget".to_owned()),
-            text: "Search".to_owned(),
-            outcome: StepOutcome::Executed,
-        },
-    ];
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let events = final_answer(json!({
-        "point":{"x":8,"y":2},"text":"Search","action":"enter","type_text":null,"stuck":false
-    }));
-    let codex = CodexTurn::new(|_| panic!("No proposal should stream"));
-    let question = "Click Search, type Budget, then press Enter";
-    let reply = codex
-        .advance_with(&history, question, &steps, View::Observed(&frame), || {
-            Ok(fake_server("disabled", &events, "", log.path()))
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        reply,
-        Decision::Propose(Point { x: 8, y: 2 }, text, Input::Enter) if text == "Search"
-    ));
-    let sent = requests(log.path());
-    assert_eq!(sent.len(), 6);
-    assert_eq!(sent[3]["method"], "thread/start");
-    assert_eq!(sent[3]["params"]["ephemeral"], true);
-    assert!(sent[3]["params"].get("dynamicTools").is_none());
-    assert_eq!(sent[5]["method"], "turn/start");
-    assert_eq!(image_count(&sent), 1);
-    let params = &sent[5]["params"];
-    assert_eq!(
-        params["outputSchema"]["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", null])
-    );
-    let input = params["input"].as_array().unwrap();
-    assert_eq!(input.len(), 5);
-    assert_eq!(input[0]["text"], screen_reply::earlier(&history).unwrap());
-    assert_eq!(input[1]["text"], question);
-    assert_eq!(input[2]["text"], lookout::describe(&steps));
-    assert_eq!(input[3]["text"], screen_reply::instructions(&frame));
-    assert_eq!(input[4]["url"], "data:image/png;base64,AQID");
 }
 
 #[test]
