@@ -1,7 +1,7 @@
 use crate::{DesktopCapture, x11_capture::checked_screen};
 use image::{GenericImageView, Pixel, RgbImage};
 use x11rb::{
-    protocol::xproto::{ConnectionExt, ImageFormat},
+    protocol::xproto::{ConnectionExt, ImageFormat, Screen, Window},
     rust_connection::RustConnection,
 };
 
@@ -10,6 +10,42 @@ pub struct ClickPatch {
     left: i16,
     top: i16,
     pixels: RgbImage,
+}
+
+impl ClickPatch {
+    pub fn unchanged(&self, connection: &RustConnection, index: usize) -> bool {
+        let Ok(screen) = checked_screen(connection, index) else {
+            return false;
+        };
+        self.size == screen_size(screen)
+            && self
+                .read_current(connection, screen.root)
+                .is_some_and(|data| self.matches(&data))
+    }
+
+    fn read_current(&self, connection: &RustConnection, root: Window) -> Option<Vec<u8>> {
+        let request = connection
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                root,
+                self.left,
+                self.top,
+                self.pixels.width().try_into().unwrap(),
+                self.pixels.height().try_into().unwrap(),
+                u32::MAX,
+            )
+            .ok()?;
+        request.reply().ok().map(|reply| reply.data)
+    }
+
+    fn matches(&self, data: &[u8]) -> bool {
+        data.len() == self.pixels.len() / 3 * 4
+            && self
+                .pixels
+                .pixels()
+                .zip(data.as_chunks::<4>().0)
+                .all(|(pixel, bgrx)| pixel.0 == [bgrx[2], bgrx[1], bgrx[0]])
+    }
 }
 
 impl DesktopCapture {
@@ -40,46 +76,17 @@ impl DesktopCapture {
     }
 }
 
-impl ClickPatch {
-    pub fn unchanged(&self, connection: &RustConnection, index: usize) -> bool {
-        let Ok(screen) = checked_screen(connection, index) else {
-            return false;
-        };
-        if self.size
-            != (
-                screen.width_in_pixels.into(),
-                screen.height_in_pixels.into(),
-            )
-        {
-            return false;
-        }
-        let Ok(request) = connection.get_image(
-            ImageFormat::Z_PIXMAP,
-            screen.root,
-            self.left,
-            self.top,
-            self.pixels.width().try_into().unwrap(),
-            self.pixels.height().try_into().unwrap(),
-            u32::MAX,
-        ) else {
-            return false;
-        };
-        request.reply().is_ok_and(|reply| self.matches(&reply.data))
-    }
-
-    fn matches(&self, data: &[u8]) -> bool {
-        data.len() == self.pixels.len() / 3 * 4
-            && self
-                .pixels
-                .pixels()
-                .zip(data.as_chunks::<4>().0)
-                .all(|(pixel, bgrx)| pixel.0 == [bgrx[2], bgrx[1], bgrx[0]])
-    }
+fn screen_size(screen: &Screen) -> (u32, u32) {
+    (
+        screen.width_in_pixels.into(),
+        screen.height_in_pixels.into(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn checks_original_pixels_at_the_desktop_edge() {
         let capture = DesktopCapture::default();

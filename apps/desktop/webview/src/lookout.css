@@ -196,6 +196,15 @@ textarea::placeholder {
   scrollbar-width: thin;
 }
 
+.answer.task {
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.answer.task > div {
+  margin-bottom: auto;
+}
+
 .answer span {
   display: block;
   color: var(--mint);
@@ -393,4 +402,16 @@ h1 {
 
 .input-result {
   line-height: 24px;
+}
+
+.task-steps {
+  margin: 0 0 6px;
+  padding-left: 20px;
+  color: #b6bfbc;
+}
+
+.task-step,
+.task-ending {
+  margin: 0 0 6px;
+  font-weight: 600;
 }

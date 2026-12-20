@@ -10,6 +10,7 @@ const TEXT: TurnEvent = AskingModel { with_image: false };
 const IMAGE: TurnEvent = AskingModel { with_image: true };
 
 struct Screen(AtomicUsize);
+
 impl Capture for Screen {
     async fn capture(&self) -> Result<Frame> {
         self.0.fetch_add(1, Ordering::Relaxed);
@@ -20,11 +21,54 @@ impl Capture for Screen {
         })
     }
 }
+
 struct Script(fn(View<'_>) -> Decision);
+
 impl Model for Script {
-    async fn decide(&self, _: &[Exchange], _: &str, view: View<'_>) -> Result<Decision> {
+    async fn decide(
+        &self,
+        _: &[Exchange],
+        _: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
         Ok(self.0(view))
     }
+}
+
+struct Waiting {
+    expected_history: Vec<Exchange>,
+}
+
+impl Model for Waiting {
+    async fn decide(
+        &self,
+        history: &[Exchange],
+        _: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
+        assert_eq!(history, self.expected_history);
+        match view {
+            View::Available => Ok(Decision::Observe),
+            _ => pending().await,
+        }
+    }
+}
+
+impl Capture for Waiting {
+    async fn capture(&self) -> Result<Frame> {
+        pending().await
+    }
+}
+
+fn cancel_pending(turn: impl Future<Output = Result<Reply>>) {
+    let mut turn = std::pin::pin!(turn);
+    assert!(
+        turn.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
 }
 
 #[tokio::test]
@@ -134,35 +178,6 @@ async fn history_keeps_whole_recent_exchanges_within_both_limits() -> Result<()>
     Ok(())
 }
 
-struct Waiting {
-    expected_history: Vec<Exchange>,
-}
-
-impl Model for Waiting {
-    async fn decide(&self, history: &[Exchange], _: &str, view: View<'_>) -> Result<Decision> {
-        assert_eq!(history, self.expected_history);
-        match view {
-            View::Available => Ok(Decision::Observe),
-            _ => pending().await,
-        }
-    }
-}
-
-impl Capture for Waiting {
-    async fn capture(&self) -> Result<Frame> {
-        pending().await
-    }
-}
-
-fn cancel_pending(turn: impl Future<Output = Result<Reply>>) {
-    let mut turn = std::pin::pin!(turn);
-    assert!(
-        turn.as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
-}
-
 #[tokio::test]
 async fn cancelling_at_either_model_call_or_capture_preserves_the_session() -> Result<()> {
     let mut session = Session::default();
@@ -252,4 +267,61 @@ async fn rejects_ungrounded_clicks_and_multiline_input() {
     for model in [early, outside, multiline] {
         assert!(ask(&model, Some(&source), "Type one\ntwo").await.is_err());
     }
+}
+
+#[tokio::test]
+async fn enter_needs_an_observed_target_inside_the_frame() -> Result<()> {
+    let source = Screen(AtomicUsize::new(0));
+    let early = Script(|_| Decision::Propose(Point { x: 2, y: 3 }, "Search".into(), Input::Enter));
+    let outside = Script(|view| match view {
+        View::Observed(_) => {
+            Decision::Propose(Point { x: 100, y: 3 }, "Search".into(), Input::Enter)
+        }
+        _ => Decision::Observe,
+    });
+    let unlabelled = Script(|view| match view {
+        View::Observed(_) => Decision::Propose(Point { x: 2, y: 3 }, " ".into(), Input::Enter),
+        _ => Decision::Observe,
+    });
+    for model in [early, outside, unlabelled] {
+        assert!(ask(&model, Some(&source), "Press Enter").await.is_err());
+    }
+    let inside = Script(|view| match view {
+        View::Observed(_) => {
+            Decision::Propose(Point { x: 99, y: 49 }, "Search".into(), Input::Enter)
+        }
+        _ => Decision::Observe,
+    });
+    let reply = ask(&inside, Some(&source), "Press Enter").await?;
+    assert!(matches!(
+        reply,
+        Reply::Highlight {
+            input: Some(Input::Enter),
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn stuck_needs_a_reason_and_is_remembered() -> Result<()> {
+    let mut session = Session::default();
+    let empty = Script(|_| Decision::Stuck(" ".into()));
+    assert!(
+        session
+            .ask(&empty, None::<&Screen>, "help", |_| {})
+            .await
+            .is_err()
+    );
+    let stuck = Script(|_| Decision::Stuck("No route".into()));
+    let reply = session.ask(&stuck, None::<&Screen>, "help", |_| {}).await?;
+    assert_eq!(reply, Reply::Stuck("No route".into()));
+    assert_eq!(
+        session.history(),
+        &[Exchange {
+            question: "help".into(),
+            answer: "No route".into(),
+        }]
+    );
+    Ok(())
 }

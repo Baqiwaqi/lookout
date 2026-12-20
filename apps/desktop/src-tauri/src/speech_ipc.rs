@@ -22,12 +22,18 @@ pub struct SpeechSettings {
     language: Language,
 }
 
-pub(crate) fn directory(window: &Window) -> Result<PathBuf, &'static str> {
-    window
-        .path()
-        .app_data_dir()
-        .map(|root| root.join("speech"))
-        .map_err(|_| "Cannot find Lookout data folder.")
+#[derive(Default)]
+pub struct Download(Mutex<Option<watch::Sender<()>>>);
+
+impl Download {
+    fn begin(&self, cancel: watch::Sender<()>) -> Result<(), &'static str> {
+        let mut active = self.0.lock().unwrap();
+        if active.is_some() {
+            return Err("Another download is running.");
+        }
+        *active = Some(cancel);
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -68,15 +74,6 @@ pub fn select_speech_model(window: Window, id: String) -> Result<(), &'static st
 }
 
 #[tauri::command]
-pub fn remove_speech_model(window: Window, id: String) -> Result<(), &'static str> {
-    let root = directory(&window)?;
-    Preferences::load(&root)?.remove(&root, &id)
-}
-
-#[derive(Default)]
-pub struct Download(Mutex<Option<watch::Sender<()>>>);
-
-#[tauri::command]
 pub async fn download_speech_model(
     window: Window,
     state: State<'_, Download>,
@@ -86,13 +83,7 @@ pub async fn download_speech_model(
     let root = directory(&window)?;
     let model = catalog::find(&id)?;
     let (cancel, mut cancelled) = watch::channel(());
-    {
-        let mut active = state.0.lock().unwrap();
-        if active.is_some() {
-            return Err("Another download is running.");
-        }
-        *active = Some(cancel);
-    }
+    state.begin(cancel)?;
     let result = tokio::select! {
         _ = cancelled.changed() => Ok(false),
         result = download::install(&root, model, |percent| { let _ = progress.send(percent); }) => result.map(|()| true),
@@ -112,4 +103,18 @@ pub fn cancel_speech_download(state: State<'_, Download>) {
     if let Some(cancel) = &*state.0.lock().unwrap() {
         let _ = cancel.send(());
     }
+}
+
+#[tauri::command]
+pub fn remove_speech_model(window: Window, id: String) -> Result<(), &'static str> {
+    let root = directory(&window)?;
+    Preferences::load(&root)?.remove(&root, &id)
+}
+
+pub(crate) fn directory(window: &Window) -> Result<PathBuf, &'static str> {
+    window
+        .path()
+        .app_data_dir()
+        .map(|root| root.join("speech"))
+        .map_err(|_| "Cannot find Lookout data folder.")
 }

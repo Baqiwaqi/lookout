@@ -8,7 +8,7 @@ pub(crate) fn local(parent: &gtk::ApplicationWindow, live: bool) -> bool {
         ("Find this target on your desktop?", "Find locally")
     };
     let scope = if live {
-        "Lookout captures your entire desktop about once a second. Enter searches the latest image."
+        "Lookout captures your entire desktop about once a second. Enter searches the latest image and, for a command with several steps, a new image before each further step."
     } else {
         "Lookout captures your entire desktop once, including other windows and notifications."
     };
@@ -41,13 +41,13 @@ pub(crate) fn confirm_live(
     let options = if codex {
         "On request sends an image only if Codex asks. For a faster reply, Send with Enter attaches one image to every question you send with Enter or the arrow."
     } else {
-        "Enter lets the model request one image per question."
+        "Enter lets the model request the latest image."
     };
     let dialog = prompt(
         parent,
         "Start Live screen for 10 minutes?",
         &format!(
-            "Lookout captures your entire desktop about once a second, including other windows and notifications. Only the latest image is available to {server}.\n\n{options}\n\nCtrl+Enter sends text only. You can stop sharing at any time."
+            "Lookout captures your entire desktop about once a second, including other windows and notifications. Only the latest image is available to {server}. During a task, Lookout also sends a new image before each further step.\n\n{options}\n\nCtrl+Enter sends text only. You can stop sharing at any time."
         ),
     );
     dialog.add_button(

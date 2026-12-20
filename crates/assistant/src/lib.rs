@@ -1,7 +1,11 @@
 mod session;
+mod task;
 mod turn;
 
 pub use session::Session;
+pub use task::{
+    Ending, MAX_FAILED_STEPS, MAX_STEPS, Proposal, Screen, Step, StepOutcome, Task, describe,
+};
 pub use turn::{TurnEvent, ask};
 
 use anyhow::Result;
@@ -20,24 +24,23 @@ pub struct Point {
     pub y: u32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     Click,
     Type(String),
+    Enter,
 }
 
-pub fn plain_line(text: &str) -> bool {
-    !text.is_empty()
-        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-}
-
+#[derive(Debug, PartialEq)]
 pub enum Decision {
     Answer(String),
     Observe,
     Point(Point, String),
     Propose(Point, String, Input),
+    Stuck(String),
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Reply {
     Answer(String),
     Highlight {
@@ -46,6 +49,15 @@ pub enum Reply {
         input: Option<Input>,
         text: String,
     },
+    Stuck(String),
+}
+
+impl Reply {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Reply::Answer(text) | Reply::Highlight { text, .. } | Reply::Stuck(text) => text,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -66,10 +78,16 @@ pub trait Model {
         &self,
         history: &[Exchange],
         question: &str,
+        steps: &[Step],
         view: View<'_>,
     ) -> impl Future<Output = Result<Decision>> + Send;
 }
 
 pub trait Capture {
     fn capture(&self) -> impl Future<Output = Result<Frame>> + Send;
+}
+
+pub fn plain_line(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }

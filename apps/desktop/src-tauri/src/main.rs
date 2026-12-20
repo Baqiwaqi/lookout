@@ -7,18 +7,27 @@ use lookout_desktop::{
     speech::Dictation,
     speech_ipc,
 };
-use tauri::{Manager, WindowEvent};
+use std::ffi::OsString;
+use tauri::{Manager, Window, WindowEvent};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == "--transcribe") {
-        let model = args.next().ok_or("Missing speech model")?;
-        let language = args.next().ok_or("Missing language")?;
-        return lookout_desktop::speech::whisper::transcribe(
-            std::path::Path::new(&model),
-            language.to_str().ok_or("Invalid language")?,
-        );
+        return transcribe(args);
     }
+    run_app()
+}
+
+fn transcribe(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let model = args.next().ok_or("Missing speech model")?;
+    let language = args.next().ok_or("Missing language")?;
+    lookout_desktop::speech::whisper::transcribe(
+        std::path::Path::new(&model),
+        language.to_str().ok_or("Invalid language")?,
+    )
+}
+
+fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
         .manage(speech_ipc::Download::default())
         .manage(Dictation::default())
@@ -31,24 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .manage(conversation_ipc::Agent::configured())
         .manage(conversation_ipc::LocalModel::configured())
-        .on_window_event(|window, event| {
-            if matches!(
-                event,
-                WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
-            ) {
-                window.state::<LiveScreen>().stop(None);
-                window.state::<Clicks>().clear();
-                window.state::<Conversation>().cancel(None);
-            }
-            if matches!(
-                event,
-                WindowEvent::Focused(false)
-                    | WindowEvent::Destroyed
-                    | WindowEvent::CloseRequested { .. }
-            ) {
-                window.state::<Dictation>().cancel();
-            }
-        })
+        .on_window_event(stop_activity_on_window_event)
         .invoke_handler(tauri::generate_handler![
             click_ipc::review_input,
             conversation_ipc::agent_name,
@@ -72,4 +64,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .run(tauri::generate_context!())?;
     Ok(())
+}
+
+fn stop_activity_on_window_event(window: &Window, event: &WindowEvent) {
+    if matches!(
+        event,
+        WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
+    ) {
+        window.state::<LiveScreen>().stop(None);
+        window.state::<Clicks>().clear();
+        window.state::<Conversation>().cancel(None);
+    }
+    if matches!(
+        event,
+        WindowEvent::Focused(false) | WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
+    ) {
+        window.state::<Dictation>().cancel();
+    }
 }

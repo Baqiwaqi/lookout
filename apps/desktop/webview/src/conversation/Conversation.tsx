@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Microphone, usePushToTalk } from "../voice/PushToTalk";
 import { ask } from "./conversation.ipc";
-import type { AskErrorCode, InputAction } from "./conversation.generated";
+import type { AskErrorCode, AskOutcome, InputAction, TaskEnding } from "./conversation.generated";
 
 const errors: Record<AskErrorCode, string> = {
   empty_question: "Enter a question.",
@@ -14,6 +14,14 @@ const errors: Record<AskErrorCode, string> = {
   request_failed: "Lookout could not get a valid reply.",
 };
 
+export type Ending = TaskEnding | "stopped";
+
+export type TaskStep = {
+  readonly number: number;
+  readonly text: string;
+  readonly clickId: string | null;
+};
+
 export type Answer = {
   readonly question: string;
   readonly text: string;
@@ -21,6 +29,9 @@ export type Answer = {
   readonly marker: string | null;
   readonly clickId: string | null;
   readonly proposal: InputAction | null;
+  readonly steps: readonly TaskStep[];
+  readonly completed: number;
+  readonly ending: Ending | null;
 };
 
 type Props = {
@@ -31,9 +42,11 @@ type Props = {
   readonly liveId: number | null;
   readonly liveError: string;
   readonly expanded: boolean;
+  readonly reviewing: boolean;
   readonly onDelta: (delta: string | null) => void;
   readonly dismiss: () => void;
   readonly onAnswer: (answer: Answer) => void;
+  readonly onEnded: (ending: Ending, completed: number) => void;
 };
 
 function useDraft(pending: boolean) {
@@ -56,8 +69,56 @@ function useDraft(pending: boolean) {
   return { question, draft, setDraft, voice, edit, error: voice.error || error, setError };
 }
 
-function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: Props) {
+type Task = Readonly<Pick<Props, "onAnswer" | "onEnded">> & {
+  readonly question: string;
+  readonly setPhase: (step: number | null) => void;
+};
+
+function follow({ question, onAnswer, onEnded, setPhase }: Task) {
+  let steps: readonly TaskStep[] = [];
+  return (result: Readonly<AskOutcome>) => {
+    if (result.kind === "working") setPhase(result.step);
+    if (result.kind === "step") {
+      steps = [...steps, { number: result.number, text: result.text, clickId: result.click_id }];
+      setPhase(result.number);
+      onAnswer({
+        question,
+        text: "",
+        usedScreen: true,
+        marker: result.marker,
+        clickId: result.click_id,
+        proposal: result.proposal,
+        steps,
+        completed: 0,
+        ending: null,
+      });
+    }
+    if (result.kind === "working" || result.kind === "step") return true;
+    setPhase(null);
+    if (result.kind !== "answer") {
+      if (steps.length > 0) onEnded("stopped", result.kind === "delta" ? 0 : result.steps);
+    } else if (result.ending === "answered" || result.ending === "stuck") {
+      onAnswer({
+        question,
+        text: result.text,
+        usedScreen: result.used_screen,
+        marker: result.marker,
+        clickId: result.click_id,
+        proposal: null,
+        steps,
+        completed: result.steps,
+        ending: result.ending,
+      });
+    } else {
+      onEnded(result.ending, result.steps);
+    }
+    return false;
+  };
+}
+
+function useQuestion({ onAnswer, onEnded, onDelta, liveId, local, pending, setPending }: Props) {
   const active = React.useRef<ReturnType<typeof ask> | null>(null);
+  const [phase, setPhase] = React.useState<number | null>(null);
   const field = useDraft(pending);
   const { draft, voice, setDraft, setError } = field;
   const disabled = !draft.trim() || voice.status !== "idle" || pending;
@@ -67,6 +128,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
     setError("");
     voice.clearError();
     setPending(true);
+    const task = follow({ question: draft, onAnswer, onEnded, setPhase });
     const stop = ask({ question: draft }, screen, local, liveId, (result) => {
       if (active.current !== stop) return;
       if (result.kind === "delta") {
@@ -74,20 +136,11 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
         return;
       }
       onDelta(null);
+      if (task(result)) return;
       active.current = null;
       setPending(false);
       if (result.kind === "error") setError(errors[result.code]);
-      if (result.kind === "answer") {
-        setDraft("");
-        onAnswer({
-          question: draft,
-          text: result.text,
-          usedScreen: result.used_screen,
-          marker: result.marker,
-          clickId: result.click_id,
-          proposal: result.proposal,
-        });
-      }
+      if (result.kind === "answer") setDraft("");
     });
     active.current = stop;
   }
@@ -98,7 +151,7 @@ function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: 
     });
   }
 
-  return { ...field, local, pending, disabled, send, cancel };
+  return { ...field, local, pending, phase, disabled, send, cancel };
 }
 
 type Question = Readonly<
@@ -180,6 +233,13 @@ function useEscape(action: () => void) {
   }, []);
 }
 
+function progress(step: number | null, local: boolean, reviewing: boolean) {
+  if (step === null) return local ? "Finding locally… Esc to stop" : "Asking… Esc to stop";
+  return reviewing
+    ? `Step ${step} · Review it above · Esc to stop`
+    : `Step ${step} of up to 25… Esc to stop`;
+}
+
 function screenHint(props: Props) {
   if (props.local)
     return props.liveId === null
@@ -217,7 +277,7 @@ export function Conversation(props: Props) {
       <div className="draft">
         {error && <p role="alert">{error}</p>}
         <output>
-          {pending && (props.local ? "Finding locally… Esc to stop" : "Asking… Esc to stop")}
+          {pending && progress(turn.phase, props.local, props.reviewing)}
           {!pending && !error && turn.voice.status === "idle" && screenHint(props)}
           {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
           {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}

@@ -9,15 +9,77 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-struct EncodedFrame {
-    bgrx: Vec<u8>,
-    size: (u32, u32),
-    frame: Frame,
-    rgb: RgbImage,
-}
+const INNER_RADIUS: u32 = 10;
 
 #[derive(Clone)]
 pub struct X11Frame(Arc<EncodedFrame>);
+
+impl X11Frame {
+    pub async fn read() -> Result<Self> {
+        tokio::task::spawn_blocking(|| {
+            let (connection, index) = x11rb::connect(None)?;
+            let (size, data) = read_screen(&connection, index)?;
+            Self::from_bgrx(size, data)
+        })
+        .await?
+    }
+
+    pub(super) fn pixel(&self, x: u32, y: u32) -> image::Rgb<u8> {
+        let offset = usize::try_from(y * self.0.size.0 + x).unwrap() * 4;
+        let pixel = &self.0.bgrx[offset..];
+        image::Rgb([pixel[2], pixel[1], pixel[0]])
+    }
+
+    pub(super) fn original_size(&self) -> (u32, u32) {
+        self.0.size
+    }
+
+    pub(super) fn frame(&self) -> Frame {
+        Frame {
+            png: self.0.frame.png.clone(),
+            width: self.0.frame.width,
+            height: self.0.frame.height,
+        }
+    }
+
+    pub(super) fn target_patch(&self, point: &Point) -> Option<TargetPatch> {
+        let rgb = &self.0.rgb;
+        let (width, height) = rgb.dimensions();
+        rgb.get_pixel_checked(point.x, point.y)?;
+        let radius = INNER_RADIUS * width / self.0.size.0;
+        let left = point.x.saturating_sub(radius);
+        let top = point.y.saturating_sub(radius);
+        let right = (point.x + radius + 1).min(width);
+        let bottom = (point.y + radius + 1).min(height);
+        Some(TargetPatch {
+            size: self.original_size(),
+            left,
+            top,
+            pixels: rgb.view(left, top, right - left, bottom - top).to_image(),
+        })
+    }
+
+    pub(super) fn marked_preview(&self, point: &Point) -> Result<String> {
+        png::marked_preview_rgb(&self.0.rgb, point)
+    }
+
+    fn from_bgrx(size: (u32, u32), bgrx: Vec<u8>) -> Result<Self> {
+        let count = usize::try_from(size.0)? * usize::try_from(size.1)?;
+        ensure!(bgrx.len() == count * 4, "Incomplete X11 image");
+        let mut rgb = Vec::with_capacity(count * 3);
+        for pixel in bgrx.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+        let image = RgbImage::from_raw(size.0, size.1, rgb).context("Invalid X11 image")?;
+        let (frame, rgb) = png::encode_rgb(image)?;
+        Ok(Self(Arc::new(EncodedFrame {
+            bgrx,
+            size,
+            frame,
+            rgb,
+        })))
+    }
+}
 
 pub struct TargetPatch {
     size: (u32, u32),
@@ -35,6 +97,23 @@ impl TargetPatch {
     }
 }
 
+#[derive(Default, Clone)]
+pub struct X11Capture(Arc<Mutex<CaptureState>>);
+
+impl X11Capture {
+    pub async fn read(&self) -> Result<X11Frame> {
+        let state = self.0.clone();
+        tokio::task::spawn_blocking(move || state.lock().unwrap().read()).await?
+    }
+}
+
+struct EncodedFrame {
+    bgrx: Vec<u8>,
+    size: (u32, u32),
+    frame: Frame,
+    rgb: RgbImage,
+}
+
 struct Session {
     connection: RustConnection,
     index: usize,
@@ -44,16 +123,6 @@ struct Session {
 struct CaptureState {
     session: Option<Session>,
     last: Option<X11Frame>,
-}
-
-#[derive(Default, Clone)]
-pub struct X11Capture(Arc<Mutex<CaptureState>>);
-
-impl X11Capture {
-    pub async fn read(&self) -> Result<X11Frame> {
-        let state = self.0.clone();
-        tokio::task::spawn_blocking(move || state.lock().unwrap().read()).await?
-    }
 }
 
 impl CaptureState {
@@ -92,31 +161,6 @@ impl CaptureState {
     }
 }
 
-pub(super) fn checked_screen(
-    connection: &RustConnection,
-    index: usize,
-) -> Result<&x11rb::protocol::xproto::Screen> {
-    let setup = connection.setup();
-    let screen = &setup.roots[index];
-    let visual = screen
-        .allowed_depths
-        .iter()
-        .flat_map(|d| &d.visuals)
-        .find(|v| v.visual_id == screen.root_visual)
-        .context("Missing X11 visual")?;
-    ensure!(
-        setup.image_byte_order == ImageOrder::LSB_FIRST
-            && screen.root_depth == 24
-            && setup
-                .pixmap_formats
-                .iter()
-                .any(|f| f.depth == 24 && f.bits_per_pixel == 32)
-            && (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xff0000, 0xff00, 0xff),
-        "Unsupported X11 pixel format"
-    );
-    Ok(screen)
-}
-
 fn read_screen(connection: &RustConnection, index: usize) -> Result<((u32, u32), Vec<u8>)> {
     let screen = checked_screen(connection, index)?;
     let width = screen.width_in_pixels;
@@ -141,72 +185,29 @@ fn read_screen(connection: &RustConnection, index: usize) -> Result<((u32, u32),
     Ok(((width.into(), height.into()), reply.data))
 }
 
-impl X11Frame {
-    pub async fn read() -> Result<Self> {
-        tokio::task::spawn_blocking(|| {
-            let (connection, index) = x11rb::connect(None)?;
-            let (size, data) = read_screen(&connection, index)?;
-            Self::from_bgrx(size, data)
-        })
-        .await?
-    }
-
-    fn from_bgrx(size: (u32, u32), bgrx: Vec<u8>) -> Result<Self> {
-        let count = usize::try_from(size.0)? * usize::try_from(size.1)?;
-        ensure!(bgrx.len() == count * 4, "Incomplete X11 image");
-        let mut rgb = Vec::with_capacity(count * 3);
-        for pixel in bgrx.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-        }
-        let image = RgbImage::from_raw(size.0, size.1, rgb).context("Invalid X11 image")?;
-        let (frame, rgb) = png::encode_rgb(image)?;
-        Ok(Self(Arc::new(EncodedFrame {
-            bgrx,
-            size,
-            frame,
-            rgb,
-        })))
-    }
-
-    pub(super) fn pixel(&self, x: u32, y: u32) -> image::Rgb<u8> {
-        let offset = usize::try_from(y * self.0.size.0 + x).unwrap() * 4;
-        let pixel = &self.0.bgrx[offset..];
-        image::Rgb([pixel[2], pixel[1], pixel[0]])
-    }
-
-    pub(super) fn original_size(&self) -> (u32, u32) {
-        self.0.size
-    }
-
-    pub(super) fn frame(&self) -> Frame {
-        Frame {
-            png: self.0.frame.png.clone(),
-            width: self.0.frame.width,
-            height: self.0.frame.height,
-        }
-    }
-
-    pub(super) fn target_patch(&self, point: &Point) -> Option<TargetPatch> {
-        let rgb = &self.0.rgb;
-        let (width, height) = rgb.dimensions();
-        rgb.get_pixel_checked(point.x, point.y)?;
-        const INNER_RADIUS: u32 = 10;
-        let radius = INNER_RADIUS * width / self.0.size.0;
-        let left = point.x.saturating_sub(radius);
-        let top = point.y.saturating_sub(radius);
-        let right = (point.x + radius + 1).min(width);
-        let bottom = (point.y + radius + 1).min(height);
-        Some(TargetPatch {
-            size: self.original_size(),
-            left,
-            top,
-            pixels: rgb.view(left, top, right - left, bottom - top).to_image(),
-        })
-    }
-
-    pub(super) fn marked_preview(&self, point: &Point) -> Result<String> {
-        png::marked_preview_rgb(&self.0.rgb, point)
-    }
+pub(super) fn checked_screen(
+    connection: &RustConnection,
+    index: usize,
+) -> Result<&x11rb::protocol::xproto::Screen> {
+    let setup = connection.setup();
+    let screen = &setup.roots[index];
+    let visual = screen
+        .allowed_depths
+        .iter()
+        .flat_map(|depth| &depth.visuals)
+        .find(|visual| visual.visual_id == screen.root_visual)
+        .context("Missing X11 visual")?;
+    ensure!(
+        setup.image_byte_order == ImageOrder::LSB_FIRST
+            && screen.root_depth == 24
+            && setup
+                .pixmap_formats
+                .iter()
+                .any(|format| format.depth == 24 && format.bits_per_pixel == 32)
+            && (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xff0000, 0xff00, 0xff),
+        "Unsupported X11 pixel format"
+    );
+    Ok(screen)
 }
 
 #[cfg(test)]
@@ -246,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn reuses_encoded_frame_until_pixels_or_size_change_and_crops_directly() {
+    fn reuses_encoded_frame_until_pixels_or_size_change() {
         let mut state = CaptureState::default();
         let raw = vec![10, 20, 30, 0, 40, 50, 60, 0];
         let first = state.encode_or_reuse((2, 1), raw.clone()).unwrap();
@@ -257,7 +258,10 @@ mod tests {
             .encode_or_reuse((2, 1), vec![11, 20, 30, 0, 40, 50, 60, 0])
             .unwrap();
         assert!(!Arc::ptr_eq(&first.0, &changed.0));
+    }
 
+    #[test]
+    fn crops_the_marked_preview_directly_from_the_frame() {
         let large = X11Frame::from_bgrx((64, 64), vec![0; 64 * 64 * 4]).unwrap();
         let preview = large.marked_preview(&Point { x: 32, y: 32 }).unwrap();
         let crop = image::load_from_memory(&STANDARD.decode(preview).unwrap())

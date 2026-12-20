@@ -7,42 +7,10 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 pub(crate) const DURATION: Duration = Duration::from_secs(600);
+pub(crate) const SETTLE: Duration = Duration::from_secs(2);
 const MAX_AGE: Duration = Duration::from_secs(3);
 
 pub struct LiveScreen<T = X11Frame>(Mutex<Option<Session<T>>>);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Delivery {
-    OnRequest,
-    WithQuestion,
-}
-
-pub(crate) struct Snapshot<T> {
-    pub frame: T,
-    pub revoked: watch::Receiver<()>,
-    pub direct: Option<CodexTurn>,
-}
-
-struct Session<T> {
-    local: bool,
-    direct: Option<mpsc::Receiver<CodexTurn>>,
-    id: u32,
-    expires: Instant,
-    latest: Option<(Instant, T)>,
-    share_after: Option<Instant>,
-    lifetime: watch::Sender<()>,
-}
-
-impl<T: Clone> Session<T> {
-    fn current_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
-        let (taken, frame) = self.latest.as_ref()?;
-        (self.id == id
-            && self.local == local
-            && now < self.expires
-            && now.duration_since(*taken) < MAX_AGE)
-            .then(|| frame.clone())
-    }
-}
 
 impl<T> Default for LiveScreen<T> {
     fn default() -> Self {
@@ -92,25 +60,39 @@ impl<T: Clone> LiveScreen<T> {
             .current_frame(id, now, local)
     }
 
-    pub(crate) fn during_input<R>(&self, dialog: impl FnOnce() -> R) -> R {
+    pub(crate) fn during_input<R>(
+        &self,
+        input: impl FnOnce() -> R,
+        sent: impl FnOnce(&R) -> bool,
+    ) -> R {
         if let Some(session) = self.0.lock().unwrap().as_mut() {
             session.share_after = None;
         }
-        let result = dialog();
+        let result = input();
+        let settle = if sent(&result) {
+            SETTLE
+        } else {
+            Duration::ZERO
+        };
         if let Some(session) = self.0.lock().unwrap().as_mut() {
-            session.share_after = Some(Instant::now());
+            session.share_after = Some(Instant::now() + settle);
         }
         result
+    }
+
+    pub(crate) fn next_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()?
+            .settled_frame(id, now, local)
     }
 
     pub(crate) fn snapshot(&self, id: u32, now: Instant, local: bool) -> Option<Snapshot<T>> {
         let mut active = self.0.lock().unwrap();
         let session = active.as_mut()?;
-        if session.latest.as_ref()?.0 < session.share_after? {
-            return None;
-        }
         Some(Snapshot {
-            frame: session.current_frame(id, now, local)?,
+            frame: session.settled_frame(id, now, local)?,
             revoked: session.lifetime.subscribe(),
             direct: session
                 .direct
@@ -124,6 +106,46 @@ impl<T: Clone> LiveScreen<T> {
             .lock()
             .unwrap()
             .take_if(|s| id.is_none_or(|id| id == s.id));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    OnRequest,
+    WithQuestion,
+}
+
+pub(crate) struct Snapshot<T> {
+    pub frame: T,
+    pub revoked: watch::Receiver<()>,
+    pub direct: Option<CodexTurn>,
+}
+
+struct Session<T> {
+    local: bool,
+    direct: Option<mpsc::Receiver<CodexTurn>>,
+    id: u32,
+    expires: Instant,
+    latest: Option<(Instant, T)>,
+    share_after: Option<Instant>,
+    lifetime: watch::Sender<()>,
+}
+
+impl<T: Clone> Session<T> {
+    fn current_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        let (taken, frame) = self.latest.as_ref()?;
+        (self.id == id
+            && self.local == local
+            && now < self.expires
+            && now.duration_since(*taken) < MAX_AGE)
+            .then(|| frame.clone())
+    }
+
+    fn settled_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        if self.latest.as_ref()?.0 < self.share_after? {
+            return None;
+        }
+        self.current_frame(id, now, local)
     }
 }
 
@@ -188,18 +210,52 @@ mod tests {
         let now = Instant::now();
         live.begin(1, now, false, None).unwrap();
         live.update(1, now, "desktop");
-        let taken = live.during_input(|| {
-            assert!(live.snapshot(1, now, false).is_none());
-            let taken = Instant::now();
-            live.update(1, taken, "private draft");
-            assert!(live.snapshot(1, taken, false).is_none());
-            taken
-        });
+        let taken = live.during_input(
+            || {
+                assert!(live.snapshot(1, now, false).is_none());
+                assert!(live.next_frame(1, now, false).is_none());
+                let taken = Instant::now();
+                live.update(1, taken, "private draft");
+                assert!(live.snapshot(1, taken, false).is_none());
+                taken
+            },
+            |_| false,
+        );
         live.update(1, taken, "late draft");
         assert!(live.snapshot(1, Instant::now(), false).is_none());
+        assert!(live.next_frame(1, Instant::now(), false).is_none());
         let next = Instant::now();
         live.update(1, next, "desktop");
         assert_eq!(live.snapshot(1, next, false).unwrap().frame, "desktop");
+        assert_eq!(live.next_frame(1, next, false), Some("desktop"));
+    }
+
+    #[test]
+    fn frames_within_the_settle_delay_after_input_are_never_shared() {
+        let live = LiveScreen::default();
+        let now = Instant::now();
+        live.begin(1, now, false, None).unwrap();
+        live.update(1, now, "before");
+        let sent = live.during_input(
+            || {
+                live.update(1, Instant::now(), "during");
+                assert!(live.next_frame(1, Instant::now(), false).is_none());
+                Instant::now()
+            },
+            |_| true,
+        );
+        let after = Instant::now();
+        for taken in [after, sent + SETTLE - Duration::from_millis(1)] {
+            live.update(1, taken, "settling");
+            assert!(live.next_frame(1, taken, false).is_none());
+            assert!(live.snapshot(1, taken, false).is_none());
+        }
+        let settled = after + SETTLE;
+        live.update(1, settled, "settled");
+        assert_eq!(live.next_frame(1, settled, false), Some("settled"));
+        assert!(live.next_frame(1, settled, true).is_none());
+        assert!(live.next_frame(2, settled, false).is_none());
+        assert_eq!(live.snapshot(1, settled, false).unwrap().frame, "settled");
     }
 
     #[test]

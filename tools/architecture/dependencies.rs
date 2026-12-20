@@ -1,12 +1,8 @@
 use serde_json::Value;
-use std::{path::Path, process::Command};
-
-struct PackageRules {
-    directory: &'static str,
-    dependencies: &'static [&'static str],
-    build_dependencies: &'static [&'static str],
-    dev_dependencies: &'static [&'static str],
-}
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const PACKAGES: &[PackageRules] = &[
     PackageRules {
@@ -100,6 +96,57 @@ const PACKAGES: &[PackageRules] = &[
     },
 ];
 
+struct PackageRules {
+    directory: &'static str,
+    dependencies: &'static [&'static str],
+    build_dependencies: &'static [&'static str],
+    dev_dependencies: &'static [&'static str],
+}
+
+impl PackageRules {
+    fn allowed(&self, kind: &str) -> &'static [&'static str] {
+        match kind {
+            "normal" => self.dependencies,
+            "build" => self.build_dependencies,
+            "dev" => self.dev_dependencies,
+            _ => &[],
+        }
+    }
+}
+
+struct Workspace {
+    root: PathBuf,
+    packages: Vec<Value>,
+}
+
+impl Workspace {
+    fn load() -> Self {
+        let metadata = workspace_metadata();
+        Self {
+            root: PathBuf::from(metadata["workspace_root"].as_str().unwrap()),
+            packages: metadata["packages"].as_array().unwrap().clone(),
+        }
+    }
+
+    fn rules_for(&self, package: &Value) -> &'static PackageRules {
+        let directory = package_directory(package);
+        PACKAGES
+            .iter()
+            .find(|p| self.root.join(p.directory) == directory)
+            .unwrap_or_else(|| panic!("Missing dependency rules for {}", directory.display()))
+    }
+
+    fn permits(&self, allowed: &[&str], dependency: &Value) -> bool {
+        let name = dependency["name"].as_str().unwrap();
+        match dependency["path"].as_str() {
+            Some(path) => allowed
+                .iter()
+                .any(|entry| self.root.join(entry) == Path::new(path)),
+            None => allowed.contains(&name),
+        }
+    }
+}
+
 fn workspace_metadata() -> Value {
     let output = Command::new(env!("CARGO"))
         .args([
@@ -119,21 +166,31 @@ fn workspace_metadata() -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn package_directory(package: &Value) -> &Path {
+    Path::new(package["manifest_path"].as_str().unwrap())
+        .parent()
+        .unwrap()
+}
+
 #[test]
-fn workspace_dependencies_follow_directory_rules() {
-    let metadata = workspace_metadata();
-    let root = Path::new(metadata["workspace_root"].as_str().unwrap());
-    let packages = metadata["packages"].as_array().unwrap();
+fn every_workspace_member_has_dependency_rules() {
+    let workspace = Workspace::load();
+    for package in &workspace.packages {
+        workspace.rules_for(package);
+    }
+    assert_eq!(
+        workspace.packages.len(),
+        PACKAGES.len(),
+        "Missing workspace member"
+    );
+}
 
-    for package in packages {
-        let manifest = Path::new(package["manifest_path"].as_str().unwrap());
-        let directory = manifest.parent().unwrap();
-        let rules = PACKAGES
-            .iter()
-            .find(|p| root.join(p.directory) == directory)
-            .unwrap_or_else(|| panic!("Missing dependency rules for {}", directory.display()));
-
-        let package_root = directory.canonicalize().unwrap();
+#[test]
+fn cargo_targets_stay_inside_their_package() {
+    let workspace = Workspace::load();
+    for package in &workspace.packages {
+        let rules = workspace.rules_for(package);
+        let package_root = package_directory(package).canonicalize().unwrap();
         for target in package["targets"].as_array().unwrap() {
             let source = Path::new(target["src_path"].as_str().unwrap())
                 .canonicalize()
@@ -145,28 +202,22 @@ fn workspace_dependencies_follow_directory_rules() {
                 source.display()
             );
         }
+    }
+}
 
+#[test]
+fn workspace_dependencies_follow_directory_rules() {
+    let workspace = Workspace::load();
+    for package in &workspace.packages {
+        let rules = workspace.rules_for(package);
         for dependency in package["dependencies"].as_array().unwrap() {
             let kind = dependency["kind"].as_str().unwrap_or("normal");
-            let allowed = match kind {
-                "normal" => rules.dependencies,
-                "build" => rules.build_dependencies,
-                "dev" => rules.dev_dependencies,
-                _ => &[],
-            };
             let name = dependency["name"].as_str().unwrap();
-            let permitted = match dependency["path"].as_str() {
-                Some(path) => allowed
-                    .iter()
-                    .any(|entry| root.join(entry) == Path::new(path)),
-                None => allowed.contains(&name),
-            };
             assert!(
-                permitted,
+                workspace.permits(rules.allowed(kind), dependency),
                 "{} cannot take a {kind} dependency on {name}",
                 rules.directory
             );
         }
     }
-    assert_eq!(packages.len(), PACKAGES.len(), "Missing workspace member");
 }
