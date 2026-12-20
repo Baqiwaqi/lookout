@@ -8,9 +8,7 @@ export function countdown(seconds: number) {
 }
 
 export function stepsNote(asks: boolean) {
-  return asks
-    ? null
-    : { label: "All steps allowed", title: "Steps run without asking until the session ends." };
+  return asks ? null : { label: "Auto", title: "Steps run without asking until the session ends." };
 }
 
 export function unconfigured(agent: Readonly<AgentInfo> | null) {

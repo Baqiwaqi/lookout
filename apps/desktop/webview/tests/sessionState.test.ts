@@ -28,7 +28,7 @@ await test("the consent line names the agent or says the screen stays on this PC
 await test("the header notes a session that carries out steps without asking", () => {
   assert.equal(stepsNote(true), null);
   assert.deepEqual(stepsNote(false), {
-    label: "All steps allowed",
+    label: "Auto",
     title: "Steps run without asking until the session ends.",
   });
 });
