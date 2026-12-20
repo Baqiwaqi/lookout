@@ -1,12 +1,5 @@
 import type { AskErrorCode, AskOutcome, InputAction, TaskEnding } from "./conversation.generated";
 
-const doneLabels: Record<InputAction, string> = {
-  click: "Clicked once",
-  type: "Typed once",
-  enter: "Pressed Enter once",
-  open: "Opened once",
-};
-
 const errors: Record<AskErrorCode, string> = {
   empty_question: "Enter a question.",
   busy: "Wait for the current answer.",
@@ -28,20 +21,12 @@ const endings: Record<Ending, (count: number) => string> = {
   stopped: (count) => after("Stopped", count),
 };
 
-export const confirming: ReviewStatus = {
-  state: "waiting",
-  text: "Waiting for your confirmation in the dialog",
-};
-
-export const expired: ReviewStatus = { state: "failed", text: "Target expired. Ask again." };
-
-const unavailable = "Not available. It needs a visible target on X11.";
-
 type Ending = TaskEnding | "stopped";
 
 export type TaskStep = {
   readonly number: number;
   readonly text: string;
+  readonly action: InputAction;
   readonly clickId: string | null;
 };
 
@@ -55,10 +40,6 @@ export type Answer = {
   readonly completed: number;
   readonly ending: Ending | null;
 };
-
-type ReviewState = "waiting" | "done" | "failed";
-
-export type ReviewStatus = { readonly state: ReviewState; readonly text: string };
 
 type Outcome = Readonly<AskOutcome>;
 type StepOutcome = Extract<Outcome, { kind: "step" }>;
@@ -98,30 +79,6 @@ export function askError(outcome: Outcome) {
   return outcome.kind === "error" ? errors[outcome.code] : "";
 }
 
-export function reviewed(action: InputAction, done: boolean): ReviewStatus {
-  return done
-    ? { state: "done", text: doneLabels[action] }
-    : { state: "failed", text: "Cancelled" };
-}
-
-export function reviewFailed(error: unknown): ReviewStatus {
-  return {
-    state: "failed",
-    text: typeof error === "string" ? error : "Action unavailable. Ask again.",
-  };
-}
-
-export function stepRow(
-  step: TaskStep,
-  status: ReviewStatus | undefined,
-  finished: boolean,
-): ReviewStatus {
-  if (step.clickId === null) return { state: "failed", text: unavailable };
-  const current = status ?? confirming;
-  if (finished && current.state === "waiting") return { state: "failed", text: "Not carried out" };
-  return current;
-}
-
 export function endingText(answer: Answer) {
   if (answer.ending === null) return "";
   if (answer.ending === "answered" && answer.steps.length === 0) return "";
@@ -133,7 +90,12 @@ export function pointsAt(answer: Answer): answer is Answer & { readonly clickId:
 }
 
 function withStep(answer: Answer, outcome: StepOutcome): Answer {
-  const step = { number: outcome.number, text: outcome.text, clickId: outcome.click_id };
+  const step = {
+    number: outcome.number,
+    text: outcome.text,
+    action: outcome.proposal,
+    clickId: outcome.click_id,
+  };
   return {
     ...answer,
     marker: outcome.marker,

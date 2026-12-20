@@ -4,14 +4,10 @@ import {
   advance,
   asked,
   askError,
-  confirming,
   endingText,
   isFinal,
   phaseOf,
   pointsAt,
-  reviewFailed,
-  reviewed,
-  stepRow,
   type Answer,
 } from "../src/conversation/conversationState.ts";
 
@@ -121,30 +117,4 @@ await test("the request phase follows working and step outcomes until the final 
   assert.ok(isFinal({ kind: "cancelled", steps: 0 }));
   assert.equal(askError({ kind: "error", code: "busy", steps: 0 }), "Wait for the current answer.");
   assert.equal(askError({ kind: "cancelled", steps: 0 }), "");
-});
-
-await test("step rows wait for the dialog, then show the review result", () => {
-  const item = { number: 1, text: "Click Save", clickId: "a" };
-  assert.deepEqual(stepRow(item, undefined, false), confirming);
-  assert.deepEqual(stepRow(item, reviewed("open", true), false), {
-    state: "done",
-    text: "Opened once",
-  });
-  assert.deepEqual(stepRow(item, reviewed("type", false), false), {
-    state: "failed",
-    text: "Cancelled",
-  });
-  assert.deepEqual(stepRow(item, confirming, true), { state: "failed", text: "Not carried out" });
-  assert.deepEqual(stepRow({ ...item, clickId: null }, undefined, false), {
-    state: "failed",
-    text: "Not available. It needs a visible target on X11.",
-  });
-});
-
-await test("review errors from the host are shown as they are", () => {
-  assert.equal(
-    reviewFailed("Target changed or expired. Ask again.").text,
-    "Target changed or expired. Ask again.",
-  );
-  assert.equal(reviewFailed(new Error("x")).text, "Action unavailable. Ask again.");
 });

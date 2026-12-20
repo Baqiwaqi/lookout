@@ -17,7 +17,7 @@ type Props = {
 
 function compactHeight(answer: Answer | null) {
   if (answer === null) return 132;
-  return answer.marker === null ? 260 : 348;
+  return answer.ending === null || answer.marker === null ? 260 : 348;
 }
 
 export function Conversation({ session, fit, showReply, expanded, ...composer }: Props) {

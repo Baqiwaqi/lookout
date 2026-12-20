@@ -1,13 +1,7 @@
 import * as React from "react";
 import type { InputAction } from "./conversation.generated";
 import { reviewInput } from "./conversation.ipc";
-import {
-  confirming,
-  expired,
-  reviewFailed,
-  reviewed,
-  type ReviewStatus,
-} from "./conversationState";
+import { confirming, expired, reviewFailed, reviewed, type ReviewStatus } from "./reviewStatus";
 
 const lifetime = 30_000;
 

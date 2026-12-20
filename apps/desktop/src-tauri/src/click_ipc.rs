@@ -312,9 +312,10 @@ impl InputReview {
 
     fn approve(
         &self,
-        parent: &gtk::ApplicationWindow,
+        reviewing: &Reviewing,
         gesture: Gesture,
     ) -> Result<Option<Approved>, &'static str> {
+        let parent = &reviewing.parent;
         let pixels = self.preview_pixels()?;
         let spot = self.spot(parent, gesture)?;
         let (title, help, button) = wording(gesture, matches!(spot, Spot::Keyboard));
@@ -323,7 +324,7 @@ impl InputReview {
         let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
         let confirm = ActionButton::new(dialog.add_button(button, gtk::ResponseType::Accept));
         let text = (gesture == Gesture::Type).then(|| self.text_input(&dialog, &cancel, &confirm));
-        let accepted = run_confirmation(&dialog, &confirm, text.clone());
+        let accepted = run_confirmation(&dialog, &confirm, text.clone(), reviewing.expires);
         let approved = accepted.then(|| Approved::from_review(spot, text.map(Text::value)));
         close_and_sync(&dialog);
         Ok(approved)
@@ -651,7 +652,7 @@ fn run_input_review(
     if !input.valid(reviewing) {
         return Err(STALE.into());
     }
-    let Some(approved) = input.approve(&reviewing.parent, gesture)? else {
+    let Some(approved) = input.approve(reviewing, gesture)? else {
         input.target.confirmation.cancel(input.target.id);
         return Ok(false);
     };
@@ -667,7 +668,7 @@ fn run_open_review(reviewing: &Reviewing, application: &Application) -> Result<b
     if !reviewing.current() {
         return Err(STALE.into());
     }
-    if !confirm_open(&reviewing.parent, &application.name) {
+    if !confirm_open(reviewing, &application.name) {
         return Ok(false);
     }
     if !reviewing.current() {
@@ -696,12 +697,12 @@ fn settle_after(outcome: StepOutcome, action: InputAction) -> Duration {
     }
 }
 
-fn confirm_open(parent: &gtk::ApplicationWindow, name: &str) -> bool {
-    let dialog = question_dialog(parent, &format!("Open {name}?"), OPEN_HELP);
+fn confirm_open(reviewing: &Reviewing, name: &str) -> bool {
+    let dialog = question_dialog(&reviewing.parent, &format!("Open {name}?"), OPEN_HELP);
     let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     let confirm = ActionButton::new(dialog.add_button("Open once", gtk::ResponseType::Accept));
     cancel.grab_focus();
-    let accepted = run_confirmation(&dialog, &confirm, None);
+    let accepted = run_confirmation(&dialog, &confirm, None, reviewing.expires);
     close_and_sync(&dialog);
     accepted
 }
@@ -788,10 +789,22 @@ fn run_confirmation(
     dialog: &gtk::MessageDialog,
     confirm: &ActionButton,
     text: Option<Text>,
+    expires: Instant,
 ) -> bool {
     confirm.arm_when_shown(dialog, text);
     dialog.set_default_response(gtk::ResponseType::Cancel);
+    cancel_when_expired(dialog, expires);
     run_above_others(dialog) == gtk::ResponseType::Accept && dialog.has_toplevel_focus()
+}
+
+fn cancel_when_expired(dialog: &gtk::MessageDialog, expires: Instant) {
+    let open = dialog.downgrade();
+    let remaining = expires.saturating_duration_since(Instant::now());
+    glib::timeout_add_local_once(remaining, move || {
+        if let Some(dialog) = open.upgrade().filter(|dialog| dialog.is_visible()) {
+            dialog.response(gtk::ResponseType::Cancel);
+        }
+    });
 }
 
 fn run_above_others(dialog: &gtk::MessageDialog) -> gtk::ResponseType {
