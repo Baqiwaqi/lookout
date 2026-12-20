@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some_and(|arg| arg == "--transcribe") {
         let model = args.next().ok_or("Missing speech model")?;
         let language = args.next().ok_or("Missing language")?;
-        return lookout_desktop::speech::whisper::transcribe(
+        return lookout_desktop::speech::transcribe::transcribe(
             std::path::Path::new(&model),
             language.to_str().ok_or("Invalid language")?,
         );
