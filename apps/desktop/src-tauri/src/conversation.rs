@@ -5,26 +5,6 @@ use tokio::sync::watch;
 #[derive(Default)]
 pub struct Conversation(Arc<Mutex<State>>);
 
-#[derive(Default)]
-struct State {
-    session: Session,
-    active: Option<(u32, watch::Sender<()>)>,
-}
-
-pub(crate) struct Turn {
-    local: bool,
-    state: Arc<Mutex<State>>,
-    session: Session,
-    cancelled: watch::Receiver<()>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct Outcome {
-    pub task: Task,
-    pub used_screen: bool,
-    pub capturing: bool,
-}
-
 impl Conversation {
     pub(crate) fn start(&self, id: u32, local: bool) -> Option<Turn> {
         let mut state = self.0.lock().unwrap();
@@ -53,6 +33,13 @@ impl Conversation {
             let _ = cancel.send(());
         }
     }
+}
+
+pub(crate) struct Turn {
+    local: bool,
+    state: Arc<Mutex<State>>,
+    session: Session,
+    cancelled: watch::Receiver<()>,
 }
 
 impl Turn {
@@ -95,6 +82,19 @@ impl Drop for Turn {
         }
         state.active = None;
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Outcome {
+    pub task: Task,
+    pub used_screen: bool,
+    pub capturing: bool,
+}
+
+#[derive(Default)]
+struct State {
+    session: Session,
+    active: Option<(u32, watch::Sender<()>)>,
 }
 
 #[cfg(test)]

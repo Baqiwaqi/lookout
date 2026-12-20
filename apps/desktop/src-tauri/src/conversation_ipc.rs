@@ -1,6 +1,6 @@
 use crate::{
     click_ipc::{Clicks, InputAction},
-    conversation::{Conversation, Outcome},
+    conversation::{Conversation, Outcome, Turn},
     desktop_overlay::{self, Layout},
     live_screen::LiveScreen,
     screen_consent,
@@ -90,37 +90,6 @@ pub enum TaskEnding {
     LiveEnded,
 }
 
-fn task_ending(ending: Ending, live: bool, live_ended: bool) -> Option<TaskEnding> {
-    Some(match ending {
-        Ending::Done => TaskEnding::Answered,
-        Ending::Stuck => TaskEnding::Stuck,
-        Ending::Declined => TaskEnding::Declined,
-        Ending::Budget => TaskEnding::Budget,
-        Ending::Failures => TaskEnding::Failures,
-        Ending::NoScreen if live => TaskEnding::LiveEnded,
-        Ending::NoScreen => TaskEnding::NeedsLive,
-        Ending::Stopped if live_ended => TaskEnding::LiveEnded,
-        Ending::Stopped | Ending::Failed => return None,
-    })
-}
-
-fn carried_out(steps: &[Step]) -> u32 {
-    let executed = steps
-        .iter()
-        .filter(|step| step.outcome == StepOutcome::Executed)
-        .count();
-    u32::try_from(executed).unwrap_or(u32::MAX)
-}
-
-fn error_code(capturing: bool, local: bool, codex: bool) -> AskErrorCode {
-    match (capturing, local, codex) {
-        (true, ..) => AskErrorCode::CaptureFailed,
-        (_, true, _) => AskErrorCode::LocalFailed,
-        (_, _, true) => AskErrorCode::CodexFailed,
-        _ => AskErrorCode::RequestFailed,
-    }
-}
-
 pub struct LocalModel(Option<Chat>);
 
 impl LocalModel {
@@ -150,14 +119,6 @@ pub enum Agent {
 }
 
 impl Agent {
-    pub(crate) fn server(&self) -> Option<&str> {
-        match self {
-            Self::Codex => Some("OpenAI via Codex"),
-            Self::Chat { server, .. } => Some(server),
-            Self::Unconfigured => None,
-        }
-    }
-
     pub fn configured() -> Self {
         match env::var("LOOKOUT_AGENT").as_deref() {
             Ok("codex") => return Self::Codex,
@@ -176,25 +137,14 @@ impl Agent {
         }
         Self::Unconfigured
     }
-}
 
-#[tauri::command]
-pub fn agent_name(agent: tauri::State<'_, Agent>) -> &'static str {
-    match agent.inner() {
-        Agent::Codex => "Codex · OpenAI",
-        Agent::Chat { .. } => "Chat",
-        Agent::Unconfigured => "No model",
+    pub(crate) fn server(&self) -> Option<&str> {
+        match self {
+            Self::Codex => Some("OpenAI via Codex"),
+            Self::Chat { server, .. } => Some(server),
+            Self::Unconfigured => None,
+        }
     }
-}
-
-#[tauri::command]
-pub fn ask(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
-    start(window, request, outcome, Sharing::Off, false);
-}
-
-#[tauri::command]
-pub fn ask_with_screen(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
-    start(window, request, outcome, Sharing::Once, false);
 }
 
 #[derive(Clone, Copy)]
@@ -202,198 +152,6 @@ pub(crate) enum Sharing {
     Off,
     Once,
     Live(u32),
-}
-
-#[tauri::command]
-pub fn ask_live(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, id: u32) {
-    start(window, request, outcome, Sharing::Live(id), false);
-}
-
-#[tauri::command]
-pub fn point_locally(
-    window: Window,
-    request: AskRequest,
-    outcome: Channel<AskOutcome>,
-    id: Option<u32>,
-) {
-    start(
-        window,
-        request,
-        outcome,
-        id.map_or(Sharing::Once, Sharing::Live),
-        true,
-    );
-}
-
-#[tauri::command]
-pub fn stop(state: tauri::State<'_, Conversation>, id: u32) {
-    state.cancel(Some(id));
-}
-
-#[tauri::command]
-pub fn dismiss_overlay(clicks: tauri::State<'_, Clicks>) {
-    clicks.clear();
-    desktop_overlay::dismiss();
-}
-
-fn start(
-    window: Window,
-    request: AskRequest,
-    outcome: Channel<AskOutcome>,
-    sharing: Sharing,
-    local: bool,
-) {
-    let fail = |code| {
-        let _ = outcome.send(AskOutcome::Error { code, steps: 0 });
-    };
-    if request.question.trim().is_empty() {
-        return fail(AskErrorCode::EmptyQuestion);
-    }
-    let agent = window.state::<Agent>();
-    if !local && agent.server().is_none() {
-        return fail(AskErrorCode::ModelNotConfigured);
-    };
-    let Some(turn) = window.state::<Conversation>().start(outcome.id(), local) else {
-        return fail(AskErrorCode::Busy);
-    };
-    desktop_overlay::dismiss();
-    window.state::<Clicks>().begin(outcome.id());
-    let access = sharing.authorize(&window.state::<LiveScreen>(), local, || {
-        window.is_focused().unwrap_or(false)
-            && window.gtk_window().is_ok_and(|parent| {
-                if local {
-                    screen_consent::local(&parent, false)
-                } else {
-                    agent
-                        .server()
-                        .is_some_and(|server| screen_consent::confirm(&parent, server))
-                }
-            })
-    });
-    let Access {
-        source,
-        revoked,
-        direct,
-    } = match access {
-        Ok(access) => access,
-        Err(reason) => {
-            drop(turn);
-            let _ = outcome.send(reason);
-            return;
-        }
-    };
-    let layout = source.as_ref().and_then(|_| Layout::current());
-    let exclude = Arc::new(Mutex::new(
-        layout
-            .as_ref()
-            .and_then(|l| l.window_bounds(&window.gtk_window().ok()?)),
-    ));
-    let id = outcome.id();
-    let ended = revoked.clone();
-    let mut screen = DesktopScreen {
-        window: window.clone(),
-        outcome: outcome.clone(),
-        sharing,
-        local,
-        layout,
-        source: source.map(Arc::new),
-        revoked,
-        steps: 0,
-        exclude: exclude.clone(),
-    };
-    tauri::async_runtime::spawn(async move {
-        let agent = window.state::<Agent>();
-        let codex = matches!(agent.inner(), Agent::Codex);
-        let live_ended = AtomicBool::new(false);
-        let run = async {
-            if local {
-                let models = window.state::<LocalModel>();
-                let vision = LocalVision {
-                    fallback: models.0.as_ref(),
-                    exclude: &exclude,
-                };
-                return turn.run(&vision, &mut screen, &request.question).await;
-            }
-            match agent.inner() {
-                Agent::Codex => {
-                    let codex = direct.unwrap_or_else(|| {
-                        let stream = outcome.clone();
-                        CodexTurn::new(move |delta| {
-                            let _ = stream.send(AskOutcome::Delta {
-                                text: delta.to_owned(),
-                            });
-                        })
-                    });
-                    turn.run(&codex, &mut screen, &request.question).await
-                }
-                Agent::Chat { model, .. } => turn.run(model, &mut screen, &request.question).await,
-                Agent::Unconfigured => unreachable!(),
-            }
-        };
-        let watch = async {
-            if let Some(mut ended) = ended {
-                let _ = ended.changed().await;
-                live_ended.store(true, Ordering::Relaxed);
-                window.state::<Conversation>().cancel(Some(id));
-            }
-            pending::<Outcome>().await
-        };
-        let Outcome {
-            task,
-            used_screen,
-            capturing,
-        } = tokio::select! {
-            biased;
-            finished = run => finished,
-            never = watch => never,
-        };
-        let steps = carried_out(&task.steps);
-        let live = matches!(sharing, Sharing::Live(_));
-        let ending = task_ending(
-            task.ending,
-            live,
-            !task.steps.is_empty() && live_ended.load(Ordering::Relaxed),
-        );
-        let result = match (task.ending, ending) {
-            (Ending::Failed, _) => AskOutcome::Error {
-                code: error_code(capturing, local, codex),
-                steps,
-            },
-            (_, None) => AskOutcome::Cancelled { steps },
-            (_, Some(ending @ (TaskEnding::Answered | TaskEnding::Stuck))) => {
-                let (marker, click_id) = match task.reply {
-                    Some(Reply::Highlight { frame, point, .. }) => {
-                        screen.present(Highlight { frame, point }, None, None).await
-                    }
-                    _ => (None, None),
-                };
-                AskOutcome::Answer {
-                    text: task.result,
-                    used_screen,
-                    marker,
-                    click_id,
-                    steps,
-                    ending,
-                }
-            }
-            (_, Some(ending)) => AskOutcome::Answer {
-                text: String::new(),
-                used_screen,
-                marker: None,
-                click_id: None,
-                steps,
-                ending,
-            },
-        };
-        let _ = outcome.send(result);
-    });
-}
-
-#[derive(Default)]
-struct Access {
-    direct: Option<CodexTurn>,
-    source: Option<DesktopCapture>,
-    revoked: Option<watch::Receiver<()>>,
 }
 
 impl Sharing {
@@ -440,6 +198,303 @@ impl Sharing {
                 })
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct Access {
+    direct: Option<CodexTurn>,
+    source: Option<DesktopCapture>,
+    revoked: Option<watch::Receiver<()>>,
+}
+
+#[tauri::command]
+pub fn agent_name(agent: tauri::State<'_, Agent>) -> &'static str {
+    match agent.inner() {
+        Agent::Codex => "Codex · OpenAI",
+        Agent::Chat { .. } => "Chat",
+        Agent::Unconfigured => "No model",
+    }
+}
+
+#[tauri::command]
+pub fn ask(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
+    start(window, request, outcome, Sharing::Off, false);
+}
+
+#[tauri::command]
+pub fn ask_with_screen(window: Window, request: AskRequest, outcome: Channel<AskOutcome>) {
+    start(window, request, outcome, Sharing::Once, false);
+}
+
+#[tauri::command]
+pub fn ask_live(window: Window, request: AskRequest, outcome: Channel<AskOutcome>, id: u32) {
+    start(window, request, outcome, Sharing::Live(id), false);
+}
+
+#[tauri::command]
+pub fn point_locally(
+    window: Window,
+    request: AskRequest,
+    outcome: Channel<AskOutcome>,
+    id: Option<u32>,
+) {
+    start(
+        window,
+        request,
+        outcome,
+        id.map_or(Sharing::Once, Sharing::Live),
+        true,
+    );
+}
+
+#[tauri::command]
+pub fn stop(state: tauri::State<'_, Conversation>, id: u32) {
+    state.cancel(Some(id));
+}
+
+#[tauri::command]
+pub fn dismiss_overlay(clicks: tauri::State<'_, Clicks>) {
+    clicks.clear();
+    desktop_overlay::dismiss();
+}
+
+fn start(
+    window: Window,
+    request: AskRequest,
+    outcome: Channel<AskOutcome>,
+    sharing: Sharing,
+    local: bool,
+) {
+    let Some(turn) = claim_turn(&window, &request.question, &outcome, local) else {
+        return;
+    };
+    desktop_overlay::dismiss();
+    window.state::<Clicks>().begin(outcome.id());
+    let access = sharing.authorize(&window.state::<LiveScreen>(), local, || {
+        confirm_sharing(&window, local)
+    });
+    let Access {
+        source,
+        revoked,
+        direct,
+    } = match access {
+        Ok(access) => access,
+        Err(reason) => {
+            drop(turn);
+            let _ = outcome.send(reason);
+            return;
+        }
+    };
+    let layout = source.as_ref().and_then(|_| Layout::current());
+    let exclude = excluded_window(&window, layout.as_ref());
+    let screen = DesktopScreen {
+        window,
+        outcome,
+        sharing,
+        local,
+        layout,
+        source: source.map(Arc::new),
+        revoked,
+        steps: 0,
+        exclude,
+    };
+    tauri::async_runtime::spawn(run_task(turn, request.question, screen, direct));
+}
+
+fn claim_turn(
+    window: &Window,
+    question: &str,
+    outcome: &Channel<AskOutcome>,
+    local: bool,
+) -> Option<Turn> {
+    let fail = |code| {
+        let _ = outcome.send(AskOutcome::Error { code, steps: 0 });
+        None
+    };
+    if question.trim().is_empty() {
+        return fail(AskErrorCode::EmptyQuestion);
+    }
+    if !local && window.state::<Agent>().server().is_none() {
+        return fail(AskErrorCode::ModelNotConfigured);
+    }
+    let Some(turn) = window.state::<Conversation>().start(outcome.id(), local) else {
+        return fail(AskErrorCode::Busy);
+    };
+    Some(turn)
+}
+
+fn confirm_sharing(window: &Window, local: bool) -> bool {
+    window.is_focused().unwrap_or(false)
+        && window.gtk_window().is_ok_and(|parent| {
+            if local {
+                screen_consent::local(&parent, false)
+            } else {
+                window
+                    .state::<Agent>()
+                    .server()
+                    .is_some_and(|server| screen_consent::confirm(&parent, server))
+            }
+        })
+}
+
+fn excluded_window(window: &Window, layout: Option<&Layout>) -> Arc<Mutex<Option<[f64; 4]>>> {
+    Arc::new(Mutex::new(
+        layout.and_then(|l| l.window_bounds(&window.gtk_window().ok()?)),
+    ))
+}
+
+async fn run_task(
+    turn: Turn,
+    question: String,
+    mut screen: DesktopScreen,
+    direct: Option<CodexTurn>,
+) {
+    let window = screen.window.clone();
+    let outcome = screen.outcome.clone();
+    let ended = screen.revoked.clone();
+    let codex = matches!(window.state::<Agent>().inner(), Agent::Codex);
+    let live_ended = AtomicBool::new(false);
+    let finished = tokio::select! {
+        biased;
+        finished = ask_model(turn, &question, &mut screen, direct) => finished,
+        never = cancel_when_live_ends(&window, ended, outcome.id(), &live_ended) => never,
+    };
+    let live_ended = live_ended.load(Ordering::Relaxed);
+    let result = final_outcome(finished, &mut screen, live_ended, codex).await;
+    let _ = outcome.send(result);
+}
+
+async fn ask_model(
+    turn: Turn,
+    question: &str,
+    screen: &mut DesktopScreen,
+    direct: Option<CodexTurn>,
+) -> Outcome {
+    let window = screen.window.clone();
+    if screen.local {
+        let models = window.state::<LocalModel>();
+        let exclude = screen.exclude.clone();
+        let vision = LocalVision {
+            fallback: models.0.as_ref(),
+            exclude: &exclude,
+        };
+        return turn.run(&vision, screen, question).await;
+    }
+    match window.state::<Agent>().inner() {
+        Agent::Codex => {
+            let codex = direct.unwrap_or_else(|| streaming_codex(screen.outcome.clone()));
+            turn.run(&codex, screen, question).await
+        }
+        Agent::Chat { model, .. } => turn.run(model, screen, question).await,
+        Agent::Unconfigured => unreachable!(),
+    }
+}
+
+fn streaming_codex(stream: Channel<AskOutcome>) -> CodexTurn {
+    CodexTurn::new(move |delta| {
+        let _ = stream.send(AskOutcome::Delta {
+            text: delta.to_owned(),
+        });
+    })
+}
+
+async fn cancel_when_live_ends(
+    window: &Window,
+    ended: Option<watch::Receiver<()>>,
+    id: u32,
+    live_ended: &AtomicBool,
+) -> Outcome {
+    if let Some(mut ended) = ended {
+        let _ = ended.changed().await;
+        live_ended.store(true, Ordering::Relaxed);
+        window.state::<Conversation>().cancel(Some(id));
+    }
+    pending::<Outcome>().await
+}
+
+async fn final_outcome(
+    finished: Outcome,
+    screen: &mut DesktopScreen,
+    live_ended: bool,
+    codex: bool,
+) -> AskOutcome {
+    let Outcome {
+        task,
+        used_screen,
+        capturing,
+    } = finished;
+    let steps = carried_out(&task.steps);
+    let live = matches!(screen.sharing, Sharing::Live(_));
+    let ending = task_ending(task.ending, live, !task.steps.is_empty() && live_ended);
+    match (task.ending, ending) {
+        (Ending::Failed, _) => AskOutcome::Error {
+            code: error_code(capturing, screen.local, codex),
+            steps,
+        },
+        (_, None) => AskOutcome::Cancelled { steps },
+        (_, Some(ending @ (TaskEnding::Answered | TaskEnding::Stuck))) => {
+            let (marker, click_id) = present_reply(task.reply, screen).await;
+            AskOutcome::Answer {
+                text: task.result,
+                used_screen,
+                marker,
+                click_id,
+                steps,
+                ending,
+            }
+        }
+        (_, Some(ending)) => AskOutcome::Answer {
+            text: String::new(),
+            used_screen,
+            marker: None,
+            click_id: None,
+            steps,
+            ending,
+        },
+    }
+}
+
+fn carried_out(steps: &[Step]) -> u32 {
+    let executed = steps
+        .iter()
+        .filter(|step| step.outcome == StepOutcome::Executed)
+        .count();
+    u32::try_from(executed).unwrap_or(u32::MAX)
+}
+
+fn task_ending(ending: Ending, live: bool, live_ended: bool) -> Option<TaskEnding> {
+    Some(match ending {
+        Ending::Done => TaskEnding::Answered,
+        Ending::Stuck => TaskEnding::Stuck,
+        Ending::Declined => TaskEnding::Declined,
+        Ending::Budget => TaskEnding::Budget,
+        Ending::Failures => TaskEnding::Failures,
+        Ending::NoScreen if live => TaskEnding::LiveEnded,
+        Ending::NoScreen => TaskEnding::NeedsLive,
+        Ending::Stopped if live_ended => TaskEnding::LiveEnded,
+        Ending::Stopped | Ending::Failed => return None,
+    })
+}
+
+fn error_code(capturing: bool, local: bool, codex: bool) -> AskErrorCode {
+    match (capturing, local, codex) {
+        (true, ..) => AskErrorCode::CaptureFailed,
+        (_, true, _) => AskErrorCode::LocalFailed,
+        (_, _, true) => AskErrorCode::CodexFailed,
+        _ => AskErrorCode::RequestFailed,
+    }
+}
+
+async fn present_reply(
+    reply: Option<Reply>,
+    screen: &mut DesktopScreen,
+) -> (Option<String>, Option<String>) {
+    match reply {
+        Some(Reply::Highlight { frame, point, .. }) => {
+            screen.present(Highlight { frame, point }, None, None).await
+        }
+        _ => (None, None),
     }
 }
 

@@ -40,20 +40,6 @@ pub(crate) struct DesktopScreen {
     pub exclude: Arc<Mutex<Option<[f64; 4]>>>,
 }
 
-struct Abandon {
-    window: Window,
-    turn: u32,
-    armed: bool,
-}
-
-impl Drop for Abandon {
-    fn drop(&mut self) {
-        if self.armed && self.window.state::<Clicks>().abandon(self.turn) {
-            let _ = self.window.run_on_main_thread(desktop_overlay::dismiss);
-        }
-    }
-}
-
 impl DesktopScreen {
     pub(crate) async fn present(
         &mut self,
@@ -98,6 +84,35 @@ impl DesktopScreen {
         (marker, click_id)
     }
 
+    fn request_attention_if_unfocused(&self) {
+        if !self.window.is_focused().unwrap_or(false) {
+            let _ = self
+                .window
+                .request_user_attention(Some(UserAttentionType::Informational));
+        }
+    }
+
+    async fn await_review(&self, result: oneshot::Receiver<StepOutcome>) -> StepOutcome {
+        let mut abandon = Abandon {
+            window: self.window.clone(),
+            turn: self.outcome.id(),
+            armed: true,
+        };
+        let received = result.await;
+        abandon.armed = false;
+        match received {
+            Ok(outcome) => outcome,
+            Err(_) if self.live_ended() => pending().await,
+            Err(_) => StepOutcome::Declined,
+        }
+    }
+
+    fn live_ended(&self) -> bool {
+        self.revoked
+            .as_ref()
+            .is_some_and(|revoked| revoked.has_changed().is_err())
+    }
+
     async fn window_bounds(&self) -> Option<[f64; 4]> {
         let layout = self.layout.clone()?;
         let host = self.window.clone();
@@ -112,12 +127,6 @@ impl DesktopScreen {
             })
             .ok()?;
         receive.await.ok().flatten()
-    }
-
-    fn live_ended(&self) -> bool {
-        self.revoked
-            .as_ref()
-            .is_some_and(|revoked| revoked.has_changed().is_err())
     }
 }
 
@@ -149,26 +158,11 @@ impl Screen for DesktopScreen {
             click_id,
             proposal: action,
         });
-        if !self.window.is_focused().unwrap_or(false) {
-            let _ = self
-                .window
-                .request_user_attention(Some(UserAttentionType::Informational));
-        }
+        self.request_attention_if_unfocused();
         if !offered {
             return StepOutcome::Stale;
         }
-        let mut abandon = Abandon {
-            window: self.window.clone(),
-            turn: self.outcome.id(),
-            armed: true,
-        };
-        let received = result.await;
-        abandon.armed = false;
-        match received {
-            Ok(outcome) => outcome,
-            Err(_) if self.live_ended() => pending().await,
-            Err(_) => StepOutcome::Declined,
-        }
+        self.await_review(result).await
     }
 
     async fn refresh(&mut self) -> bool {
@@ -197,6 +191,20 @@ impl Screen for DesktopScreen {
                 return false;
             }
             tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+struct Abandon {
+    window: Window,
+    turn: u32,
+    armed: bool,
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if self.armed && self.window.state::<Clicks>().abandon(self.turn) {
+            let _ = self.window.run_on_main_thread(desktop_overlay::dismiss);
         }
     }
 }

@@ -12,46 +12,6 @@ const MAX_AGE: Duration = Duration::from_secs(3);
 
 pub struct LiveScreen<T = X11Frame>(Mutex<Option<Session<T>>>);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Delivery {
-    OnRequest,
-    WithQuestion,
-}
-
-pub(crate) struct Snapshot<T> {
-    pub frame: T,
-    pub revoked: watch::Receiver<()>,
-    pub direct: Option<CodexTurn>,
-}
-
-struct Session<T> {
-    local: bool,
-    direct: Option<mpsc::Receiver<CodexTurn>>,
-    id: u32,
-    expires: Instant,
-    latest: Option<(Instant, T)>,
-    share_after: Option<Instant>,
-    lifetime: watch::Sender<()>,
-}
-
-impl<T: Clone> Session<T> {
-    fn current_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
-        let (taken, frame) = self.latest.as_ref()?;
-        (self.id == id
-            && self.local == local
-            && now < self.expires
-            && now.duration_since(*taken) < MAX_AGE)
-            .then(|| frame.clone())
-    }
-
-    fn settled_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
-        if self.latest.as_ref()?.0 < self.share_after? {
-            return None;
-        }
-        self.current_frame(id, now, local)
-    }
-}
-
 impl<T> Default for LiveScreen<T> {
     fn default() -> Self {
         Self(Mutex::new(None))
@@ -146,6 +106,46 @@ impl<T: Clone> LiveScreen<T> {
             .lock()
             .unwrap()
             .take_if(|s| id.is_none_or(|id| id == s.id));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    OnRequest,
+    WithQuestion,
+}
+
+pub(crate) struct Snapshot<T> {
+    pub frame: T,
+    pub revoked: watch::Receiver<()>,
+    pub direct: Option<CodexTurn>,
+}
+
+struct Session<T> {
+    local: bool,
+    direct: Option<mpsc::Receiver<CodexTurn>>,
+    id: u32,
+    expires: Instant,
+    latest: Option<(Instant, T)>,
+    share_after: Option<Instant>,
+    lifetime: watch::Sender<()>,
+}
+
+impl<T: Clone> Session<T> {
+    fn current_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        let (taken, frame) = self.latest.as_ref()?;
+        (self.id == id
+            && self.local == local
+            && now < self.expires
+            && now.duration_since(*taken) < MAX_AGE)
+            .then(|| frame.clone())
+    }
+
+    fn settled_frame(&self, id: u32, now: Instant, local: bool) -> Option<T> {
+        if self.latest.as_ref()?.0 < self.share_after? {
+            return None;
+        }
+        self.current_frame(id, now, local)
     }
 }
 
