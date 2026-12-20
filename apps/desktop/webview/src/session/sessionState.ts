@@ -7,8 +7,13 @@ export function countdown(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+export function unconfigured(agent: Readonly<AgentInfo> | null) {
+  return agent?.name === null;
+}
+
 export function consent(agent: Readonly<AgentInfo> | null) {
   if (agent === null) return "Lookout shares your screen after you confirm.";
+  if (agent.name === null) return "No model is configured. Check LOOKOUT_AGENT or LOOKOUT_MODEL.";
   if (agent.local) return "Lookout sees your screen after you confirm. It stays on this PC.";
   return `Lookout shares your screen with ${agent.name} after you confirm.`;
 }

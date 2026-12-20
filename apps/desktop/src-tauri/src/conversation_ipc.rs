@@ -32,9 +32,6 @@ pub struct AskRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskOutcome {
-    Delta {
-        text: String,
-    },
     Working {
         step: u32,
     },
@@ -91,14 +88,14 @@ pub enum TaskEnding {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentInfo {
-    name: String,
+    name: Option<String>,
     local: bool,
 }
 
 #[tauri::command]
 pub fn agent(agent: tauri::State<'_, Agent>) -> AgentInfo {
     AgentInfo {
-        name: agent.name().into(),
+        name: agent.name().map(String::from),
         local: agent.local(),
     }
 }

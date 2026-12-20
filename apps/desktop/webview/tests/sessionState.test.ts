@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { consent, countdown, endNotice, startFailure } from "../src/session/sessionState.ts";
+import {
+  consent,
+  countdown,
+  endNotice,
+  startFailure,
+  unconfigured,
+} from "../src/session/sessionState.ts";
 import { composerHint } from "../src/conversation/composerHint.ts";
 
 await test("the countdown shows minutes and padded seconds", () => {
@@ -16,6 +22,14 @@ await test("the consent line names the agent or says the screen stays on this PC
   );
   assert.match(consent({ name: "Local", local: true }), /stays on this PC/u);
   assert.equal(consent(null), "Lookout shares your screen after you confirm.");
+});
+
+await test("without a configured model the idle line says how to set one and start is off", () => {
+  const none = { name: null, local: false };
+  assert.equal(consent(none), "No model is configured. Check LOOKOUT_AGENT or LOOKOUT_MODEL.");
+  assert.ok(unconfigured(none));
+  assert.ok(!unconfigured({ name: "Codex", local: false }));
+  assert.ok(!unconfigured(null));
 });
 
 await test("a session that ends by itself says so and a capture failure is an error", () => {

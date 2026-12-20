@@ -60,12 +60,6 @@ await test("an open step has no marker and keeps its click id", () => {
   assert.equal(answer.steps[0]?.clickId, "app");
 });
 
-await test("deltas stream into the text and a new step clears it", () => {
-  const streamed = settled({ kind: "delta", text: "Hel" }, { kind: "delta", text: "lo" });
-  assert.equal(streamed.text, "Hello");
-  assert.equal(advance(streamed, step(1, "a"))?.text, "");
-});
-
 await test("a final answer ends the task with its text and pointer", () => {
   const answer = settled(step(1, "a"), {
     kind: "answer",
@@ -122,8 +116,9 @@ await test("a plain answer has no ending line", () => {
 await test("the request phase follows working and step outcomes until the final outcome", () => {
   assert.equal(phaseOf({ kind: "working", step: 3 }), 3);
   assert.equal(phaseOf(step(4, "a")), 4);
-  assert.equal(phaseOf({ kind: "delta", text: "x" }), null);
-  assert.ok(!isFinal({ kind: "delta", text: "x" }));
+  assert.equal(phaseOf({ kind: "cancelled", steps: 0 }), null);
+  assert.ok(!isFinal({ kind: "working", step: 1 }));
+  assert.ok(!isFinal(step(2, "a")));
   assert.ok(isFinal({ kind: "cancelled", steps: 0 }));
   assert.equal(askError({ kind: "error", code: "busy", steps: 0 }), "Wait for the current answer.");
   assert.equal(askError({ kind: "cancelled", steps: 0 }), "");

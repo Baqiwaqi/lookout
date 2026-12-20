@@ -1,5 +1,5 @@
 import * as React from "react";
-import { consent } from "./sessionState";
+import { consent, unconfigured } from "./sessionState";
 import type { Session } from "./useSession";
 import "./session.css";
 
@@ -31,7 +31,7 @@ export function StartSession({ session, fit }: Props) {
         ref={button}
         type="button"
         className="primary"
-        disabled={session.starting}
+        disabled={session.starting || unconfigured(session.agent)}
         onClick={session.start}
       >
         Start session

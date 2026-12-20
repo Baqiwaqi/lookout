@@ -32,12 +32,12 @@ impl Agent {
         }
     }
 
-    pub(crate) fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> Option<&'static str> {
         match self {
-            Self::Codex => "Codex",
-            Self::Chat { .. } => "Chat",
-            Self::Local { .. } => "Local",
-            Self::Unconfigured => "No model",
+            Self::Codex => Some("Codex"),
+            Self::Chat { .. } => Some("Chat"),
+            Self::Local { .. } => Some("Local"),
+            Self::Unconfigured => None,
         }
     }
 
@@ -183,6 +183,13 @@ mod tests {
             choose(Some(&invalid), ChatModel::Usable, true),
             Provider::Unconfigured
         );
+    }
+
+    #[test]
+    fn an_unconfigured_agent_has_no_name() {
+        assert_eq!(Agent::Codex.name(), Some("Codex"));
+        assert_eq!(Agent::Local { fallback: None }.name(), Some("Local"));
+        assert_eq!(Agent::Unconfigured.name(), None);
     }
 
     #[test]

@@ -78,15 +78,14 @@ export function asked(question: string): Answer {
 }
 
 export function advance(answer: Answer, outcome: Outcome): Answer | null {
-  if (outcome.kind === "delta") return { ...answer, text: answer.text + outcome.text };
-  if (outcome.kind === "working") return { ...answer, text: "" };
+  if (outcome.kind === "working") return answer;
   if (outcome.kind === "step") return withStep(answer, outcome);
   if (outcome.kind === "answer") return answered(answer, outcome);
   return answer.steps.length > 0 ? ended(answer, "stopped", outcome.steps) : null;
 }
 
 export function isFinal(outcome: Outcome) {
-  return outcome.kind !== "delta" && outcome.kind !== "working" && outcome.kind !== "step";
+  return outcome.kind !== "working" && outcome.kind !== "step";
 }
 
 export function phaseOf(outcome: Outcome) {
@@ -137,7 +136,6 @@ function withStep(answer: Answer, outcome: StepOutcome): Answer {
   const step = { number: outcome.number, text: outcome.text, clickId: outcome.click_id };
   return {
     ...answer,
-    text: "",
     marker: outcome.marker,
     clickId: outcome.click_id,
     proposal: outcome.proposal,
@@ -160,7 +158,7 @@ function answered(answer: Answer, outcome: AnswerOutcome): Answer {
 }
 
 function ended(answer: Answer, ending: Ending, completed: number): Answer {
-  return { ...answer, text: "", clickId: null, proposal: null, completed, ending };
+  return { ...answer, clickId: null, proposal: null, completed, ending };
 }
 
 function after(word: string, count: number) {
