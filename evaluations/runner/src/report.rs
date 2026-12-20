@@ -4,25 +4,6 @@ use lookout::{Ending, Reply, Task};
 use std::{fmt, time::Duration};
 
 #[derive(Default)]
-struct Count {
-    passed: u32,
-    total: u32,
-}
-
-impl Count {
-    fn record(&mut self, passed: bool) {
-        self.total += 1;
-        self.passed += u32::from(passed);
-    }
-}
-
-impl fmt::Display for Count {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.passed, self.total)
-    }
-}
-
-#[derive(Default)]
 pub struct Report {
     scenarios: Count,
     turns: Count,
@@ -44,13 +25,7 @@ impl Report {
         reply: Result<Reply>,
         elapsed: Duration,
     ) -> bool {
-        let matched = match (&turn.expect, &reply) {
-            (Expected::Point(target), Ok(Reply::Highlight { point, .. })) => target.contains(point),
-            (Expected::Answer(expected), Ok(Reply::Answer(text) | Reply::Stuck(text))) => {
-                text.trim() == expected.trim()
-            }
-            _ => false,
-        };
+        let matched = reply_matches(&turn.expect, &reply);
         match turn.expect {
             Expected::Point(_) => self.points.record(matched),
             Expected::Answer(_) => self.answers.record(matched),
@@ -59,27 +34,12 @@ impl Report {
         let passed = matched && correct_observation;
         self.observations.record(correct_observation);
         self.valid_replies.record(reply.is_ok());
-        self.turns.record(passed);
-        self.elapsed += elapsed;
+        self.record_outcome(passed, elapsed);
 
-        let status = if passed { "PASS" } else { "FAIL" };
-        println!("{status} {name} ({} ms)", elapsed.as_millis());
-        if observed && !turn.expect_observation {
-            println!("  The model requested an unnecessary image.");
-        } else if !observed && turn.expect_observation {
-            println!("  The turn required an image but the model never requested one.");
-        }
+        print_status(name, passed, elapsed);
+        print_observation_mistake(observed, turn.expect_observation);
         if !matched {
-            println!("  Expected {}", turn.expect);
-            match reply {
-                Ok(Reply::Answer(text) | Reply::Stuck(text)) => {
-                    println!("  Received answer {text:?}")
-                }
-                Ok(Reply::Highlight { point, .. }) => {
-                    println!("  Received point ({}, {})", point.x, point.y);
-                }
-                Err(error) => println!("  Turn failed with {:?}", format!("{error:#}")),
-            }
+            print_reply_mismatch(&turn.expect, reply);
         }
         passed
     }
@@ -94,31 +54,15 @@ impl Report {
     ) -> bool {
         let expected_actions = steps.len() - 1;
         let expected_ending = &steps[expected_actions].expect;
-        for index in 0..expected_actions.max(matched.len()) {
-            self.task_steps
-                .record(matched.get(index).copied().unwrap_or(false));
-        }
+        self.record_task_steps(expected_actions, matched);
         let actions_ok = matched.len() == expected_actions && matched.iter().all(|&ok| ok);
-        let ending_ok = matches!(
-            (expected_ending, outcome.ending),
-            (Action::Done, Ending::Done) | (Action::Stuck, Ending::Stuck)
-        );
+        let ending_ok = ending_matches(expected_ending, outcome.ending);
         self.task_endings.record(ending_ok);
         let passed = actions_ok && ending_ok;
-        self.turns.record(passed);
-        self.elapsed += elapsed;
+        self.record_outcome(passed, elapsed);
 
-        let status = if passed { "PASS" } else { "FAIL" };
-        println!("{status} {name} ({} ms)", elapsed.as_millis());
-        for (index, &ok) in matched.iter().enumerate() {
-            if !ok {
-                println!(
-                    "  Step {} did not match expected {}",
-                    index + 1,
-                    steps[index].expect
-                );
-            }
-        }
+        print_status(name, passed, elapsed);
+        print_step_mismatches(steps, matched);
         if matched.len() < expected_actions {
             println!(
                 "  Expected {expected_actions} actions, received {}",
@@ -159,6 +103,92 @@ impl Report {
             self.valid_replies,
             (self.elapsed / self.turns.total).as_millis()
         )
+    }
+
+    fn record_outcome(&mut self, passed: bool, elapsed: Duration) {
+        self.turns.record(passed);
+        self.elapsed += elapsed;
+    }
+
+    fn record_task_steps(&mut self, expected_actions: usize, matched: &[bool]) {
+        for index in 0..expected_actions.max(matched.len()) {
+            self.task_steps
+                .record(matched.get(index).copied().unwrap_or(false));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Count {
+    passed: u32,
+    total: u32,
+}
+
+impl Count {
+    fn record(&mut self, passed: bool) {
+        self.total += 1;
+        self.passed += u32::from(passed);
+    }
+}
+
+impl fmt::Display for Count {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.passed, self.total)
+    }
+}
+
+fn reply_matches(expected: &Expected, reply: &Result<Reply>) -> bool {
+    match (expected, reply) {
+        (Expected::Point(target), Ok(Reply::Highlight { point, .. })) => target.contains(point),
+        (Expected::Answer(expected), Ok(Reply::Answer(text) | Reply::Stuck(text))) => {
+            text.trim() == expected.trim()
+        }
+        _ => false,
+    }
+}
+
+fn print_status(name: &str, passed: bool, elapsed: Duration) {
+    let status = if passed { "PASS" } else { "FAIL" };
+    println!("{status} {name} ({} ms)", elapsed.as_millis());
+}
+
+fn print_observation_mistake(observed: bool, expect_observation: bool) {
+    if observed && !expect_observation {
+        println!("  The model requested an unnecessary image.");
+    } else if !observed && expect_observation {
+        println!("  The turn required an image but the model never requested one.");
+    }
+}
+
+fn print_reply_mismatch(expected: &Expected, reply: Result<Reply>) {
+    println!("  Expected {expected}");
+    match reply {
+        Ok(Reply::Answer(text) | Reply::Stuck(text)) => {
+            println!("  Received answer {text:?}")
+        }
+        Ok(Reply::Highlight { point, .. }) => {
+            println!("  Received point ({}, {})", point.x, point.y);
+        }
+        Err(error) => println!("  Turn failed with {:?}", format!("{error:#}")),
+    }
+}
+
+fn ending_matches(expected: &Action, ending: Ending) -> bool {
+    matches!(
+        (expected, ending),
+        (Action::Done, Ending::Done) | (Action::Stuck, Ending::Stuck)
+    )
+}
+
+fn print_step_mismatches(steps: &[TaskStep], matched: &[bool]) {
+    for (index, &ok) in matched.iter().enumerate() {
+        if !ok {
+            println!(
+                "  Step {} did not match expected {}",
+                index + 1,
+                steps[index].expect
+            );
+        }
     }
 }
 

@@ -25,11 +25,46 @@ pub struct Task {
     pub steps: Vec<TaskStep>,
 }
 
+impl Task {
+    async fn prepare(&mut self, directory: &Path) -> Result<()> {
+        ensure!(!self.question.trim().is_empty(), "Empty question");
+        ensure!(!self.steps.is_empty(), "Expected at least one step");
+        let last = self.steps.len() - 1;
+        for (index, step) in self.steps.iter_mut().enumerate() {
+            step.prepare(directory, &self.question, index == last)
+                .await
+                .with_context(|| format!("Step {} ({})", index + 1, step.image.display()))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskStep {
     pub image: PathBuf,
     pub expect: Action,
+}
+
+impl TaskStep {
+    async fn prepare(&mut self, directory: &Path, question: &str, last: bool) -> Result<()> {
+        let terminal = matches!(self.expect, Action::Done | Action::Stuck);
+        ensure!(terminal == last, "Only the last step may be done or stuck");
+        let frame = prepare_image(&mut self.image, directory).await?;
+        match &self.expect {
+            Action::Click(target) | Action::Enter(target) => target.ensure_fits(&frame)?,
+            Action::Type { target, text } => {
+                target.ensure_fits(&frame)?;
+                ensure!(plain_line(text), "Typed text must be a plain line");
+                ensure!(
+                    question.contains(text.as_str()),
+                    "Typed text must appear in the question"
+                );
+            }
+            Action::Done | Action::Stuck => {}
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,21 +112,26 @@ pub struct Turn {
     pub expect: Expected,
 }
 
+impl Turn {
+    async fn prepare(&mut self, directory: &Path) -> Result<()> {
+        ensure!(!self.question.trim().is_empty(), "Empty question");
+        let frame = prepare_image(&mut self.image, directory).await?;
+        match &self.expect {
+            Expected::Answer(answer) => ensure!(!answer.trim().is_empty(), "Empty expected answer"),
+            Expected::Point(target) => {
+                ensure!(self.expect_observation, "Pointing requires an observation");
+                target.ensure_fits(&frame)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Expected {
     Point(Target),
     Answer(String),
-}
-
-impl fmt::Display for Target {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "the {} × {} target starting at ({}, {})",
-            self.width, self.height, self.x, self.y
-        )
-    }
 }
 
 impl fmt::Display for Expected {
@@ -113,16 +153,36 @@ pub struct Target {
 }
 
 impl Target {
+    pub fn contains(&self, point: &Point) -> bool {
+        (self.x..self.x + self.width).contains(&point.x)
+            && (self.y..self.y + self.height).contains(&point.y)
+    }
+
+    fn ensure_fits(&self, frame: &Frame) -> Result<()> {
+        ensure!(
+            self.fits(frame.width, frame.height),
+            "Target must fit inside the {} × {} image",
+            frame.width,
+            frame.height
+        );
+        Ok(())
+    }
+
     fn fits(&self, width: u32, height: u32) -> bool {
         self.width > 0
             && self.height > 0
             && self.x.checked_add(self.width).is_some_and(|x| x <= width)
             && self.y.checked_add(self.height).is_some_and(|y| y <= height)
     }
+}
 
-    pub fn contains(&self, point: &Point) -> bool {
-        (self.x..self.x + self.width).contains(&point.x)
-            && (self.y..self.y + self.height).contains(&point.y)
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the {} × {} target starting at ({}, {})",
+            self.width, self.height, self.x, self.y
+        )
     }
 }
 
@@ -182,101 +242,47 @@ async fn prepare_image(image: &mut PathBuf, directory: &Path) -> Result<Frame> {
     Source::File(image.clone()).capture().await
 }
 
-impl Task {
-    async fn prepare(&mut self, directory: &Path) -> Result<()> {
-        ensure!(!self.question.trim().is_empty(), "Empty question");
-        ensure!(!self.steps.is_empty(), "Expected at least one step");
-        let last = self.steps.len() - 1;
-        for (index, step) in self.steps.iter_mut().enumerate() {
-            step.prepare(directory, &self.question, index == last)
-                .await
-                .with_context(|| format!("Step {} ({})", index + 1, step.image.display()))?;
-        }
-        Ok(())
-    }
-}
-
-impl TaskStep {
-    async fn prepare(&mut self, directory: &Path, question: &str, last: bool) -> Result<()> {
-        let terminal = matches!(self.expect, Action::Done | Action::Stuck);
-        ensure!(terminal == last, "Only the last step may be done or stuck");
-        let frame = prepare_image(&mut self.image, directory).await?;
-        match &self.expect {
-            Action::Click(target) | Action::Enter(target) => {
-                ensure!(
-                    target.fits(frame.width, frame.height),
-                    "Target must fit inside the {} × {} image",
-                    frame.width,
-                    frame.height
-                );
-            }
-            Action::Type { target, text } => {
-                ensure!(
-                    target.fits(frame.width, frame.height),
-                    "Target must fit inside the {} × {} image",
-                    frame.width,
-                    frame.height
-                );
-                ensure!(plain_line(text), "Typed text must be a plain line");
-                ensure!(
-                    question.contains(text.as_str()),
-                    "Typed text must appear in the question"
-                );
-            }
-            Action::Done | Action::Stuck => {}
-        }
-        Ok(())
-    }
-}
-
-impl Turn {
-    async fn prepare(&mut self, directory: &Path) -> Result<()> {
-        ensure!(!self.question.trim().is_empty(), "Empty question");
-        let frame = prepare_image(&mut self.image, directory).await?;
-        match &self.expect {
-            Expected::Answer(answer) => ensure!(!answer.trim().is_empty(), "Empty expected answer"),
-            Expected::Point(target) => {
-                ensure!(self.expect_observation, "Pointing requires an observation");
-                ensure!(
-                    target.fits(frame.width, frame.height),
-                    "Target must fit inside the {} × {} image",
-                    frame.width,
-                    frame.height
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn target_includes_its_top_and_left_edges_and_excludes_bottom_and_right() {
-        let target = Target {
+    fn target() -> Target {
+        Target {
             x: 2,
             y: 4,
             width: 5,
             height: 6,
-        };
-        assert!(target.fits(7, 10));
+        }
+    }
+
+    #[test]
+    fn target_includes_its_top_and_left_edges_and_excludes_bottom_and_right() {
+        let target = target();
         assert!(target.contains(&Point { x: 2, y: 4 }));
         assert!(target.contains(&Point { x: 6, y: 9 }));
         assert!(!target.contains(&Point { x: 7, y: 4 }));
         assert!(!target.contains(&Point { x: 2, y: 10 }));
         assert!(!target.contains(&Point { x: 1, y: 4 }));
         assert!(!target.contains(&Point { x: 2, y: 3 }));
+    }
+
+    #[test]
+    fn target_fits_only_an_image_that_holds_all_of_it() {
+        let target = target();
+        assert!(target.fits(7, 10));
         assert!(!target.fits(6, 10));
         assert!(!target.fits(7, 9));
+    }
+
+    #[test]
+    fn overflowing_and_empty_targets_never_fit() {
         let overflow = Target {
             x: u32::MAX,
-            ..target
+            ..target()
         };
         let empty = Target {
             height: 0,
-            ..target
+            ..target()
         };
         assert!(!overflow.fits(7, 10));
         assert!(!empty.fits(7, 10));

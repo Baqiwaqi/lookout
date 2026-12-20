@@ -7,7 +7,7 @@ use lookout::{Model, Proposal, Screen, Session, StepOutcome, TurnEvent};
 use lookout_inference::Chat;
 use lookout_observation::Source;
 use report::Report;
-use scenario::{Scenario, TaskStep, load_scenarios};
+use scenario::{Scenario, Task, TaskStep, load_scenarios};
 use std::{process::ExitCode, time::Instant};
 
 #[derive(Parser)]
@@ -26,35 +26,6 @@ struct Args {
         default_value = "http://127.0.0.1:11434/v1"
     )]
     base_url: String,
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<ExitCode> {
-    let args = Args::parse();
-    let scenarios = load_scenarios().await?;
-    if !args.live {
-        let turns: usize = scenarios.iter().map(|s| s.turns.len()).sum();
-        let tasks = scenarios.iter().filter(|s| s.task.is_some()).count();
-        let task_word = if tasks == 1 { "task" } else { "tasks" };
-        println!(
-            "Validated {} scenarios ({turns} turns, {tasks} {task_word}) offline. Use --live to evaluate a model.",
-            scenarios.len()
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let model = Chat::new(
-        &args.base_url,
-        args.model.context("Set LOOKOUT_MODEL or pass --model")?,
-        std::env::var("LOOKOUT_API_KEY").ok(),
-    )?;
-    let report = evaluate(&model, &scenarios).await;
-    report.print_summary();
-    Ok(if report.passed() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
 }
 
 struct Frames<'a> {
@@ -83,12 +54,12 @@ impl Screen for Frames<'_> {
     }
 
     async fn act(&mut self, proposal: Proposal) -> StepOutcome {
-        let ok = self
+        let matched = self
             .steps
             .get(self.index)
             .is_some_and(|step| step.expect.matches(&proposal));
-        self.matched.push(ok);
-        if ok {
+        self.matched.push(matched);
+        if matched {
             StepOutcome::Executed
         } else {
             StepOutcome::Declined
@@ -106,50 +77,85 @@ impl Screen for Frames<'_> {
     }
 }
 
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<ExitCode> {
+    let args = Args::parse();
+    let scenarios = load_scenarios().await?;
+    if !args.live {
+        print_offline_validation(&scenarios);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let model = Chat::new(
+        &args.base_url,
+        args.model.context("Set LOOKOUT_MODEL or pass --model")?,
+        std::env::var("LOOKOUT_API_KEY").ok(),
+    )?;
+    let report = evaluate(&model, &scenarios).await;
+    report.print_summary();
+    Ok(if report.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn print_offline_validation(scenarios: &[Scenario]) {
+    let turns: usize = scenarios.iter().map(|s| s.turns.len()).sum();
+    let tasks = scenarios.iter().filter(|s| s.task.is_some()).count();
+    let task_word = if tasks == 1 { "task" } else { "tasks" };
+    println!(
+        "Validated {} scenarios ({turns} turns, {tasks} {task_word}) offline. Use --live to evaluate a model.",
+        scenarios.len()
+    );
+}
+
 async fn evaluate(model: &impl Model, scenarios: &[Scenario]) -> Report {
     let mut report = Report::default();
     for scenario in scenarios {
-        let mut session = Session::default();
-        let passed = if let Some(task) = &scenario.task {
-            let mut frames = Frames::new(&task.steps);
-            let start = Instant::now();
-            let outcome = session
-                .run_task(
-                    model,
-                    &mut frames,
-                    &task.question,
-                    std::future::pending(),
-                    |_| {},
-                )
-                .await;
-            let elapsed = start.elapsed();
-            report.record_task(
-                &scenario.name,
-                &task.steps,
-                &frames.matched,
-                &outcome,
-                elapsed,
-            )
-        } else {
-            let mut passed = true;
-            for (index, turn) in scenario.turns.iter().enumerate() {
-                let source = Source::File(turn.image.clone());
-                let mut observed = false;
-                let start = Instant::now();
-                let reply = session
-                    .ask(model, Some(&source), &turn.question, |event| {
-                        observed |= event == TurnEvent::Capturing;
-                    })
-                    .await;
-                let elapsed = start.elapsed();
-                let name = format!("{} #{}", scenario.name, index + 1);
-                passed &= report.record_turn(&name, turn, observed, reply, elapsed);
-            }
-            passed
+        let passed = match &scenario.task {
+            Some(task) => evaluate_task(model, &scenario.name, task, &mut report).await,
+            None => evaluate_turns(model, scenario, &mut report).await,
         };
         report.record_scenario(passed);
     }
     report
+}
+
+async fn evaluate_task(model: &impl Model, name: &str, task: &Task, report: &mut Report) -> bool {
+    let mut session = Session::default();
+    let mut frames = Frames::new(&task.steps);
+    let start = Instant::now();
+    let outcome = session
+        .run_task(
+            model,
+            &mut frames,
+            &task.question,
+            std::future::pending(),
+            |_| {},
+        )
+        .await;
+    let elapsed = start.elapsed();
+    report.record_task(name, &task.steps, &frames.matched, &outcome, elapsed)
+}
+
+async fn evaluate_turns(model: &impl Model, scenario: &Scenario, report: &mut Report) -> bool {
+    let mut session = Session::default();
+    let mut passed = true;
+    for (index, turn) in scenario.turns.iter().enumerate() {
+        let source = Source::File(turn.image.clone());
+        let mut observed = false;
+        let start = Instant::now();
+        let reply = session
+            .ask(model, Some(&source), &turn.question, |event| {
+                observed |= event == TurnEvent::Capturing;
+            })
+            .await;
+        let elapsed = start.elapsed();
+        let name = format!("{} #{}", scenario.name, index + 1);
+        passed &= report.record_turn(&name, turn, observed, reply, elapsed);
+    }
+    passed
 }
 
 #[cfg(test)]
