@@ -22,7 +22,13 @@ impl Capture for Screen {
 }
 struct Script(fn(View<'_>) -> Decision);
 impl Model for Script {
-    async fn decide(&self, _: &[Exchange], _: &str, view: View<'_>) -> Result<Decision> {
+    async fn decide(
+        &self,
+        _: &[Exchange],
+        _: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
         Ok(self.0(view))
     }
 }
@@ -139,7 +145,13 @@ struct Waiting {
 }
 
 impl Model for Waiting {
-    async fn decide(&self, history: &[Exchange], _: &str, view: View<'_>) -> Result<Decision> {
+    async fn decide(
+        &self,
+        history: &[Exchange],
+        _: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
         assert_eq!(history, self.expected_history);
         match view {
             View::Available => Ok(Decision::Observe),
@@ -252,4 +264,61 @@ async fn rejects_ungrounded_clicks_and_multiline_input() {
     for model in [early, outside, multiline] {
         assert!(ask(&model, Some(&source), "Type one\ntwo").await.is_err());
     }
+}
+
+#[tokio::test]
+async fn enter_needs_an_observed_target_inside_the_frame() -> Result<()> {
+    let source = Screen(AtomicUsize::new(0));
+    let early = Script(|_| Decision::Propose(Point { x: 2, y: 3 }, "Search".into(), Input::Enter));
+    let outside = Script(|view| match view {
+        View::Observed(_) => {
+            Decision::Propose(Point { x: 100, y: 3 }, "Search".into(), Input::Enter)
+        }
+        _ => Decision::Observe,
+    });
+    let unlabelled = Script(|view| match view {
+        View::Observed(_) => Decision::Propose(Point { x: 2, y: 3 }, " ".into(), Input::Enter),
+        _ => Decision::Observe,
+    });
+    for model in [early, outside, unlabelled] {
+        assert!(ask(&model, Some(&source), "Press Enter").await.is_err());
+    }
+    let inside = Script(|view| match view {
+        View::Observed(_) => {
+            Decision::Propose(Point { x: 99, y: 49 }, "Search".into(), Input::Enter)
+        }
+        _ => Decision::Observe,
+    });
+    let reply = ask(&inside, Some(&source), "Press Enter").await?;
+    assert!(matches!(
+        reply,
+        Reply::Highlight {
+            input: Some(Input::Enter),
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn stuck_needs_a_reason_and_is_remembered() -> Result<()> {
+    let mut session = Session::default();
+    let empty = Script(|_| Decision::Stuck(" ".into()));
+    assert!(
+        session
+            .ask(&empty, None::<&Screen>, "help", |_| {})
+            .await
+            .is_err()
+    );
+    let stuck = Script(|_| Decision::Stuck("No route".into()));
+    let reply = session.ask(&stuck, None::<&Screen>, "help", |_| {}).await?;
+    assert_eq!(reply, Reply::Stuck("No route".into()));
+    assert_eq!(
+        session.history(),
+        &[Exchange {
+            question: "help".into(),
+            answer: "No route".into(),
+        }]
+    );
+    Ok(())
 }

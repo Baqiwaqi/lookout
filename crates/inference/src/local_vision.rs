@@ -1,6 +1,6 @@
 use crate::Chat;
 use anyhow::{Result, ensure};
-use lookout::{Decision, Exchange, Frame, Model, Point, View};
+use lookout::{Decision, Exchange, Frame, Model, Point, Step, View};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
@@ -52,7 +52,9 @@ impl LocalVision<'_> {
         let prompt = format!(
             "Point to the requested target. Ignore Lookout itself and its preview. If the target is missing or ambiguous, say so without pointing. Request: {question}"
         );
-        let decision = model.decide(&[], &prompt, View::Observed(frame)).await?;
+        let decision = model
+            .decide(&[], &prompt, &[], View::Observed(frame))
+            .await?;
         if let Decision::Point(point, _) = &decision
             && !self.visible(frame, point)
         {
@@ -65,7 +67,13 @@ impl LocalVision<'_> {
 }
 
 impl Model for LocalVision<'_> {
-    async fn decide(&self, _: &[Exchange], question: &str, view: View<'_>) -> Result<Decision> {
+    async fn decide(
+        &self,
+        _: &[Exchange],
+        question: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
         match view {
             View::Available => Ok(Decision::Observe),
             View::Observed(frame) => self.locate(question, frame).await,
@@ -226,9 +234,14 @@ mod tests {
             fallback: None,
             exclude: None,
         };
-        assert!(model.decide(&[], "Search", View::Disabled).await.is_err());
+        assert!(
+            model
+                .decide(&[], "Search", &[], View::Disabled)
+                .await
+                .is_err()
+        );
         assert!(matches!(
-            model.decide(&[], "Search", View::Available).await,
+            model.decide(&[], "Search", &[], View::Available).await,
             Ok(Decision::Observe)
         ));
     }

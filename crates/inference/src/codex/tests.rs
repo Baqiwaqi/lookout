@@ -88,14 +88,14 @@ async fn returns_the_frame_only_to_the_requesting_turn_without_streaming_json() 
         png: vec![1, 2, 3],
     };
     let answer = codex
-        .decide(&[], "Which file?", View::Observed(&frame))
+        .decide(&[], "Which file?", &[], View::Observed(&frame))
         .await
         .unwrap();
     assert!(matches!(answer, Decision::Answer(text) if text == "Done"));
     assert!(stream.lock().unwrap().is_empty());
     assert!(
         codex
-            .decide(&[], "Again", View::Observed(&frame))
+            .decide(&[], "Again", &[], View::Observed(&frame))
             .await
             .is_err()
     );
@@ -169,7 +169,7 @@ async fn refuses_a_second_screen_request_in_the_same_turn() {
         png: vec![1, 2, 3],
     };
     let result = codex
-        .decide(&[], "Which file?", View::Observed(&frame))
+        .decide(&[], "Which file?", &[], View::Observed(&frame))
         .await;
     assert!(result.is_err());
     let sent = requests(log.path());
@@ -233,7 +233,10 @@ async fn direct_screen_turn_uses_one_request_for_image_point_and_answer() {
         ..CodexTurn::new(|_| panic!("Unexpected JSON delta"))
     };
     assert!(matches!(
-        codex.decide(&[], "Where?", View::Available).await.unwrap(),
+        codex
+            .decide(&[], "Where?", &[], View::Available)
+            .await
+            .unwrap(),
         Decision::Observe
     ));
     let preparation = requests(log.path());
@@ -242,14 +245,14 @@ async fn direct_screen_turn_uses_one_request_for_image_point_and_answer() {
     assert_eq!(preparation[4]["method"], "mcpServerStatus/list");
     assert!(preparation[3]["params"].get("input").is_none());
     let reply = codex
-        .decide(&[], "Where?", View::Observed(&frame))
+        .decide(&[], "Where?", &[], View::Observed(&frame))
         .await
         .unwrap();
     assert!(matches!(reply, Decision::Point(Point { x: 8, y: 2 }, text) if text == "Done"));
     let sent = requests(log.path());
     assert!(
         codex
-            .decide(&[], "Again?", View::Observed(&frame))
+            .decide(&[], "Again?", &[], View::Observed(&frame))
             .await
             .is_err()
     );
@@ -318,7 +321,7 @@ async fn requested_screenshot_can_propose_typing_but_cannot_execute_it() {
         png: vec![1],
     };
     let reply = codex
-        .decide(&[], "Type Amsterdam", View::Observed(&frame))
+        .decide(&[], "Type Amsterdam", &[], View::Observed(&frame))
         .await
         .unwrap();
     assert!(

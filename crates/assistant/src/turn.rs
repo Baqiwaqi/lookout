@@ -1,5 +1,5 @@
-use crate::{Capture, Decision, Exchange, Input, Model, Reply, View, plain_line};
-use anyhow::{Result, ensure};
+use crate::{Capture, Decision, Exchange, Input, Model, Reply, Step, View, plain_line};
+use anyhow::{Result, anyhow, ensure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEvent {
@@ -16,7 +16,7 @@ pub async fn ask(
     source: Option<&impl Capture>,
     question: &str,
 ) -> Result<Reply> {
-    run_turn(model, source, &[], question, &mut |_| {}).await
+    run_turn(model, source, &[], question, &[], &mut |_| {}).await
 }
 
 pub(super) async fn run_turn(
@@ -24,10 +24,16 @@ pub(super) async fn run_turn(
     source: Option<&impl Capture>,
     history: &[Exchange],
     question: &str,
+    steps: &[Step],
     emit: &mut impl FnMut(TurnEvent),
 ) -> Result<Reply> {
     ensure!(!question.trim().is_empty(), "Empty question");
     let mut frame = None;
+    if !steps.is_empty() {
+        let source = source.ok_or_else(|| anyhow!("Screen access disabled"))?;
+        emit(TurnEvent::Capturing);
+        frame = Some(source.capture().await?);
+    }
     loop {
         let view = match (&frame, source) {
             (Some(image), _) => View::Observed(image),
@@ -37,10 +43,10 @@ pub(super) async fn run_turn(
         emit(TurnEvent::AskingModel {
             with_image: frame.is_some(),
         });
-        let (point, text, input) = match model.decide(history, question, view).await? {
+        let (point, text, input) = match model.decide(history, question, steps, view).await? {
             Decision::Observe => {
                 ensure!(frame.is_none(), "Repeated observation refused");
-                let source = source.ok_or_else(|| anyhow::anyhow!("Screen access disabled"))?;
+                let source = source.ok_or_else(|| anyhow!("Screen access disabled"))?;
                 emit(TurnEvent::Capturing);
                 frame = Some(source.capture().await?);
                 continue;
@@ -48,6 +54,10 @@ pub(super) async fn run_turn(
             Decision::Answer(text) => {
                 ensure!(!text.trim().is_empty(), "Empty answer");
                 return Ok(Reply::Answer(text));
+            }
+            Decision::Stuck(text) => {
+                ensure!(!text.trim().is_empty(), "Empty answer");
+                return Ok(Reply::Stuck(text));
             }
             Decision::Point(point, text) => (point, text, None),
             Decision::Propose(point, text, input) => (point, text, Some(input)),
@@ -58,7 +68,7 @@ pub(super) async fn run_turn(
                 "Typing requires one line from the current request"
             );
         }
-        let frame = frame.ok_or_else(|| anyhow::anyhow!("No frame to point at"))?;
+        let frame = frame.ok_or_else(|| anyhow!("No frame to point at"))?;
         ensure!(
             point.x < frame.width && point.y < frame.height,
             "Point outside image"

@@ -101,7 +101,9 @@ impl Turn {
             biased;
             _ = self.cancelled.changed() => Outcome::Cancelled,
             result = turn => match result {
-                Ok(Reply::Answer(text)) => Outcome::Answer {text, used_screen, highlight: None},
+                Ok(Reply::Answer(text) | Reply::Stuck(text)) => {
+                    Outcome::Answer {text, used_screen, highlight: None}
+                }
                 Ok(Reply::Highlight { frame, point, text, input }) => Outcome::Answer {
                     text,
                     used_screen,
@@ -128,7 +130,7 @@ impl Drop for Turn {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use lookout::{Decision, Exchange, Frame, Point, View};
+    use lookout::{Decision, Exchange, Frame, Point, Step, View};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -153,6 +155,7 @@ mod tests {
             &self,
             history: &[Exchange],
             question: &str,
+            _: &[Step],
             view: View<'_>,
         ) -> Result<Decision> {
             match (question, view) {

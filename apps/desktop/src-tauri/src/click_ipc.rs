@@ -26,6 +26,7 @@ const NO_FIELD: &str = "No accessible text field here. Ask again.";
 pub enum InputAction {
     Click,
     Type,
+    Enter,
 }
 
 impl From<&Input> for InputAction {
@@ -33,6 +34,7 @@ impl From<&Input> for InputAction {
         match input {
             Input::Click => Self::Click,
             Input::Type(_) => Self::Type,
+            Input::Enter => Self::Enter,
         }
     }
 }
@@ -177,6 +179,7 @@ impl Review {
         loader.close().map_err(|_| FAILED)?;
         let pixels = loader.pixbuf().ok_or(FAILED)?;
         let (title, help, button, destination) = match action {
+            InputAction::Enter => return Err(FAILED),
             InputAction::Click => (
                 "Click the marked spot once?",
                 "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",

@@ -44,7 +44,9 @@ impl Report {
     ) -> bool {
         let matched = match (&turn.expect, &reply) {
             (Expected::Point(target), Ok(Reply::Highlight { point, .. })) => target.contains(point),
-            (Expected::Answer(expected), Ok(Reply::Answer(text))) => text.trim() == expected.trim(),
+            (Expected::Answer(expected), Ok(Reply::Answer(text) | Reply::Stuck(text))) => {
+                text.trim() == expected.trim()
+            }
             _ => false,
         };
         match turn.expect {
@@ -68,7 +70,9 @@ impl Report {
         if !matched {
             println!("  Expected {}", turn.expect);
             match reply {
-                Ok(Reply::Answer(text)) => println!("  Received answer {text:?}"),
+                Ok(Reply::Answer(text) | Reply::Stuck(text)) => {
+                    println!("  Received answer {text:?}")
+                }
                 Ok(Reply::Highlight { point, .. }) => {
                     println!("  Received point ({}, {})", point.x, point.y);
                 }

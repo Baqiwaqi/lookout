@@ -70,7 +70,7 @@ fn display(text: &str) {
 
 fn display_reply(reply: Reply, output: Option<&Path>) -> Result<()> {
     match reply {
-        Reply::Answer(text) => display(&text),
+        Reply::Answer(text) | Reply::Stuck(text) => display(&text),
         Reply::Highlight {
             frame, point, text, ..
         } => {

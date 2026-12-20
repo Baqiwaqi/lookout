@@ -5,7 +5,7 @@ mod tests;
 
 use anyhow::{Context, Result, ensure};
 use app_server::AppServer;
-use lookout::{Decision, Exchange, Frame, Model, View};
+use lookout::{Decision, Exchange, Frame, Model, Step, View};
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::timeout;
@@ -161,6 +161,7 @@ impl Model for CodexTurn {
         &self,
         history: &[Exchange],
         question: &str,
+        _steps: &[Step],
         view: View<'_>,
     ) -> Result<Decision> {
         timeout(

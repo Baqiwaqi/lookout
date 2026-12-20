@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lookout::{Decision, Exchange, Model, Point, View};
+use lookout::{Decision, Exchange, Model, Point, Step, View};
 use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -150,6 +150,7 @@ impl Model for Chat {
         &self,
         history: &[Exchange],
         question: &str,
+        _steps: &[Step],
         view: View<'_>,
     ) -> Result<Decision> {
         let profile = Profile::for_model(&self.model);

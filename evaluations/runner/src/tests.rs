@@ -1,5 +1,5 @@
 use super::*;
-use lookout::{Decision, Exchange, Point, View};
+use lookout::{Decision, Exchange, Point, Step, View};
 use std::sync::OnceLock;
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ impl Model for FixtureModel {
         &self,
         history: &[Exchange],
         question: &str,
+        _steps: &[Step],
         view: View<'_>,
     ) -> Result<Decision> {
         if question.starts_with("I opened") {
