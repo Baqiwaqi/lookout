@@ -1,0 +1,111 @@
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use lookout::{Decision, Exchange, Frame, Input, Point, View};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub(crate) fn earlier(history: &[Exchange]) -> Option<String> {
+    if history.is_empty() {
+        return None;
+    }
+    let exchanges: Vec<_> = history
+        .iter()
+        .map(|pair| json!({"question": pair.question, "answer": pair.answer}))
+        .collect();
+    Some(format!("Earlier exchanges: {}\n", Value::Array(exchanges)))
+}
+
+pub(crate) fn image(frame: &Frame) -> Value {
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(&frame.png));
+    json!({"type":"image","url":url})
+}
+
+pub(crate) fn instructions(frame: &Frame) -> String {
+    format!(
+        "The attached desktop is {} by {} pixels. For a location or input request, point to the center of the visible target in zero-based pixels from the top left. Ignore Lookout and its previews. Keep text a short label. Only propose an action for an explicit command in the current request, and only its next single step. For one left click set action to click. For typing, including click a field and type, point inside the editable field, set action to type and copy the requested single line verbatim from the current request into type_text. Insertion needs no prior click. To press Enter, for example to submit a search after typing, point inside the one-line text field that should receive it and set action to enter. Never propose passwords or other key presses. If steps were already taken, check on this screenshot whether the last one worked before you continue, and retry or try another visible route if it did not. When the command is complete, or for location questions, explanations, missing targets of a location question or unsupported tasks, set action and type_text to null and summarize in text. If you cannot make progress on a command, set stuck to true, set point, action and type_text to null and explain why in text; do not give up while a visible route remains. Set type_text to null unless typing. Set point to null if no clear target. Never guess or claim success.",
+        frame.width, frame.height
+    )
+}
+
+pub(crate) fn schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["point","text","action","type_text","stuck"],
+        "properties":{
+            "action":{"type":["string","null"],"enum":["click","type","enter",null]},
+            "type_text":{"type":["string","null"]},
+            "stuck":{"type":"boolean"},
+            "point":{"anyOf":[
+                {"type":"object","additionalProperties":false,"required":["x","y"],
+                 "properties":{"x":{"type":"integer"},"y":{"type":"integer"}}},
+                {"type":"null"}
+            ]},
+            "text":{"type":"string","minLength":1}
+        }
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    point: Option<Marker>,
+    action: Option<Action>,
+    type_text: Option<String>,
+    #[serde(default)]
+    stuck: bool,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Click,
+    Type,
+    Enter,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    x: u32,
+    y: u32,
+}
+
+pub(crate) fn parse(text: &str, view: View<'_>) -> Result<Decision> {
+    let Answer {
+        point,
+        text,
+        action,
+        type_text,
+        stuck,
+    } = serde_json::from_str(text)?;
+    if stuck {
+        ensure!(
+            point.is_none() && action.is_none() && type_text.is_none(),
+            "Invalid stuck reply"
+        );
+        return Ok(Decision::Stuck(text));
+    }
+    let input = match (action, type_text) {
+        (None, None) => None,
+        (Some(Action::Click), None) => Some(Input::Click),
+        (Some(Action::Type), Some(value)) => Some(Input::Type(value)),
+        (Some(Action::Enter), None) => Some(Input::Enter),
+        _ => anyhow::bail!("Invalid input proposal"),
+    };
+    let Some(Marker { x, y }) = point else {
+        ensure!(input.is_none(), "Input without a target");
+        return Ok(Decision::Answer(text));
+    };
+    let View::Observed(frame) = view else {
+        anyhow::bail!("Marker without a screenshot")
+    };
+    ensure!(
+        x < frame.width && y < frame.height,
+        "Marker outside screenshot"
+    );
+    let point = Point { x, y };
+    Ok(match input {
+        Some(action) => Decision::Propose(point, text, action),
+        None => Decision::Point(point, text),
+    })
+}
