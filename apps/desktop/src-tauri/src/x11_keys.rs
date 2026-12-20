@@ -16,25 +16,16 @@ use x11rb::{
 const RETURN: u32 = 0xff0d;
 const POLL: Duration = Duration::from_millis(50);
 const FOCUS_WAIT: Duration = Duration::from_secs(2);
-const TERMINALS: [&str; 18] = [
-    "alacritty",
-    "kitty",
-    "xterm",
-    "uxterm",
-    "urxvt",
-    "st",
-    "foot",
-    "wezterm",
-    "konsole",
-    "gnome-terminal",
-    "gnome-terminal-server",
-    "xfce4-terminal",
-    "mate-terminal",
-    "tilix",
-    "terminator",
-    "ghostty",
-    "ptyxis",
-    "kgx",
+const BROWSERS: [&str; 9] = [
+    "google-chrome",
+    "chromium",
+    "chromium-browser",
+    "firefox",
+    "firefox-esr",
+    "brave-browser",
+    "microsoft-edge",
+    "vivaldi-stable",
+    "librewolf",
 ];
 
 pub(crate) enum KeyError {
@@ -91,35 +82,34 @@ impl X11Click {
         )
     }
 
-    pub(crate) fn terminal(&self, window: u32) -> Option<bool> {
+    pub(crate) fn browser(&self, window: u32) -> bool {
         let mut window = window;
-        let mut named = false;
         for _ in 0..32 {
             if window == self.root {
-                return named.then_some(false);
+                return false;
             }
-            let class = self
+            let Some(class) = self
                 .connection
                 .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
-                .ok()?
-                .reply()
-                .ok()?
-                .value;
-            if !class.is_empty() {
-                if known_terminal(&class) {
-                    return Some(true);
-                }
-                named = true;
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                return false;
+            };
+            if !class.value.is_empty() {
+                return known_browser(&class.value);
             }
-            window = self
+            let Some(tree) = self
                 .connection
                 .query_tree(window)
-                .ok()?
-                .reply()
-                .ok()?
-                .parent;
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                return false;
+            };
+            window = tree.parent;
         }
-        None
+        false
     }
 
     fn click_and_send(
@@ -366,14 +356,14 @@ fn plain_keys(mask: u16, lock_allowed: bool) -> bool {
     mask & !allowed == 0
 }
 
-fn known_terminal(class: &[u8]) -> bool {
+fn known_browser(class: &[u8]) -> bool {
     class
         .split(|&byte| byte == 0)
         .filter(|name| !name.is_empty())
         .any(|name| {
-            TERMINALS
+            BROWSERS
                 .iter()
-                .any(|terminal| name.eq_ignore_ascii_case(terminal.as_bytes()))
+                .any(|browser| name.eq_ignore_ascii_case(browser.as_bytes()))
         })
 }
 
@@ -564,27 +554,26 @@ mod tests {
     }
 
     #[test]
-    fn known_terminals_are_refused_by_either_class_name() {
+    fn only_known_browsers_get_keyboard_input_by_either_class_name() {
+        for class in [
+            &b"google-chrome\0Google-chrome\0"[..],
+            b"google-chrome (/tmp/profile)\0Google-chrome\0",
+            b"Navigator\0firefox\0",
+            b"chromium\0Chromium\0",
+            b"BRAVE-BROWSER",
+        ] {
+            assert!(known_browser(class), "{class:?}");
+        }
         for class in [
             &b"xterm\0XTerm\0"[..],
             b"gnome-terminal-server\0Gnome-terminal\0",
-            b"Alacritty\0Alacritty\0",
-            b"foot\0foot\0",
-            b"org.wezfurlong.wezterm\0WezTerm\0",
-            b"st-256color\0St\0",
-            b"KITTY",
-        ] {
-            assert!(known_terminal(class), "{class:?}");
-        }
-        for class in [
-            &b"google-chrome\0Google-chrome\0"[..],
+            b"code\0Code\0",
             b"gedit\0Gedit\0",
-            b"stterm",
-            b"xterminal\0",
+            b"firefoxy\0",
             b"\0\0",
             b"",
         ] {
-            assert!(!known_terminal(class), "{class:?}");
+            assert!(!known_browser(class), "{class:?}");
         }
     }
 

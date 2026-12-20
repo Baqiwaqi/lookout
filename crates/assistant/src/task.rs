@@ -76,7 +76,7 @@ pub fn describe(steps: &[Step]) -> String {
         format!("{number}. {action}: {result}")
     });
     once(
-        "Steps already taken for this request, oldest first, with results checked by Lookout:"
+        "Steps already taken for this request, oldest first, with the result Lookout recorded:"
             .to_owned(),
     )
     .chain(lines)

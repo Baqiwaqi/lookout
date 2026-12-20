@@ -383,7 +383,7 @@ async fn a_declined_step_ends_the_task_without_refreshing() {
     assert_eq!(events.last(), Some(&Completed));
     assert_eq!(
         session.history()[0].answer,
-        "The user did not confirm the last step.\nSteps already taken for this request, oldest first, with results checked by Lookout:\n1. click \"Button 1\": declined by the user"
+        "The user did not confirm the last step.\nSteps already taken for this request, oldest first, with the result Lookout recorded:\n1. click \"Button 1\": declined by the user"
     );
 }
 
@@ -726,7 +726,7 @@ fn describe_lists_each_step_with_its_checked_result() {
     ];
     assert_eq!(
         describe(&steps),
-        "Steps already taken for this request, oldest first, with results checked by Lookout:\n\
+        "Steps already taken for this request, oldest first, with the result Lookout recorded:\n\
          1. click \"Search\": executed\n\
          2. type \"Amsterdam\" into \"Search\": not executed because the target changed or was unavailable\n\
          3. press Enter in \"Search\": sent but not verified\n\

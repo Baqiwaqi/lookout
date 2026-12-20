@@ -26,7 +26,6 @@ const TYPING_UNVERIFIED: &str = "Could not verify typing. Check the field.";
 const ENTER_FAILED: &str = "Clicked the field but did not press Enter. Check the field.";
 const KEYS_FAILED: &str = "Clicked the spot but did not type. Check the field.";
 const LAYOUT: &str = "Your keyboard layout cannot type this text.";
-const TERMINAL: &str = "Lookout does not type into terminals.";
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -170,17 +169,11 @@ impl Target {
         self.executor.owner(&proposal.control, scale)
     }
 
-    fn keyboard(&self, missing: &'static str) -> Result<(), &'static str> {
-        let window = self
-            .confirmation
+    fn keyboard(&self) -> bool {
+        self.confirmation
             .pending()
             .and_then(|proposal| u32::try_from(proposal.control.window_id).ok())
-            .ok_or(STALE)?;
-        match self.executor.terminal(window) {
-            Some(false) => Ok(()),
-            Some(true) => Err(TERMINAL),
-            None => Err(missing),
-        }
+            .is_some_and(|window| self.executor.browser(window))
     }
 
     fn unchanged(&self) -> bool {
@@ -251,11 +244,8 @@ impl Review {
             Lookup::Field(field) if action == InputAction::Type || field.single_line() => {
                 Spot::Field(field)
             }
-            Lookup::Unknown => {
-                self.target.keyboard(missing)?;
-                Spot::Keyboard
-            }
-            Lookup::Field(_) | Lookup::Refused => return Err(missing),
+            Lookup::Unknown if self.target.keyboard() => Spot::Keyboard,
+            Lookup::Field(_) | Lookup::Refused | Lookup::Unknown => return Err(missing),
         };
         if !self.target.unchanged() {
             return Err(STALE);
@@ -533,7 +523,7 @@ mod tests {
                 "{error}"
             );
         }
-        for error in [STALE, NO_FIELD, ONE_LINE, LAYOUT, TERMINAL, "Unexpected"] {
+        for error in [STALE, NO_FIELD, ONE_LINE, LAYOUT, "Unexpected"] {
             assert_eq!(step_outcome(&Err(error)), StepOutcome::Stale, "{error}");
         }
     }
