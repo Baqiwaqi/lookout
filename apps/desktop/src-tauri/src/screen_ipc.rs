@@ -3,8 +3,9 @@ use crate::{
     applications::{self, Application},
     click_ipc::{Clicks, InputAction, Target},
     conversation_ipc::AskOutcome,
-    desktop_overlay::{self, Layout},
+    desktop_overlay,
     live_screen::{LiveScreen, OPEN_SETTLE},
+    x11_layout::Layout,
 };
 use lookout::{ExactPoint, Frame, Input, Point, Proposal, Screen, StepOutcome};
 use lookout_observation::DesktopCapture;
@@ -26,7 +27,7 @@ pub(crate) struct Highlight {
 }
 
 impl Highlight {
-    pub(crate) fn desktop_target(&self) -> (&Point, (u32, u32)) {
+    fn desktop_target(&self) -> (&Point, (u32, u32)) {
         match &self.exact {
             Some(exact) => (&exact.point, (exact.width, exact.height)),
             None => (&self.point, (self.frame.width, self.frame.height)),
@@ -56,16 +57,19 @@ impl DesktopScreen {
         if let (Some(layout), Some(capture)) = (self.layout.clone(), self.source.as_deref())
             && let Some(size) = capture.original_size()
             && let (target_point, target_space) = highlight.desktop_target()
-            && let Some(position) = layout.locate(size, target_point, target_space)
+            && let Some(point) = layout.input_point(size, target_point, target_space)
         {
-            target = Target::prepare(&layout, capture, &highlight, self.live);
-            let check = self.target_check(capture, &highlight.point);
-            let parent = self.window.clone();
-            let _ = self.window.run_on_main_thread(move || {
-                if let Ok(gtk) = parent.gtk_window() {
-                    desktop_overlay::show(&gtk, layout, position, check);
-                }
-            });
+            target = Target::prepare(&layout, capture, point, self.live);
+            if input.is_none() {
+                let position = layout.logical(point);
+                let check = self.target_check(capture, &highlight.point);
+                let parent = self.window.clone();
+                let _ = self.window.run_on_main_thread(move || {
+                    if let Ok(gtk) = parent.gtk_window() {
+                        desktop_overlay::show(&gtk, layout, position, check);
+                    }
+                });
+            }
         }
         let source = self.source.clone();
         let Highlight {

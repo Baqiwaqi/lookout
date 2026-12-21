@@ -1,12 +1,14 @@
 use crate::{
     applications::{self, Application},
     atspi_text::{Destination, InsertError, Lookup, Owner},
-    click_confirmation::{ClickConfirmation, ClickExecutor, ConfirmError, ProposalId},
-    desktop_overlay::{self, Layout},
+    click_confirmation::{
+        ClickConfirmation, ClickExecutor, ConfirmError, DesktopPoint, ProposalId,
+    },
+    desktop_overlay,
     live_screen::{LiveScreen, OPEN_SETTLE, SETTLE, StepConsent},
-    screen_ipc::Highlight,
     x11_click::X11Click,
     x11_keys::KeyError,
+    x11_layout::Layout,
 };
 use gtk::{
     gdk,
@@ -196,13 +198,10 @@ impl Target {
     pub(crate) fn prepare(
         layout: &Layout,
         capture: &DesktopCapture,
-        highlight: &Highlight,
+        point: DesktopPoint,
         live: u32,
     ) -> Option<Self> {
-        let size = capture.original_size()?;
-        let (target_point, target_space) = highlight.desktop_target();
-        let point = layout.input_point(size, target_point, target_space)?;
-        let position = layout.locate(size, target_point, target_space)?;
+        let position = layout.logical(point);
         let patch = capture.click_patch(point.x, point.y)?;
         let executor = X11Click::open(patch)?;
         let control = executor.identify(point)?;

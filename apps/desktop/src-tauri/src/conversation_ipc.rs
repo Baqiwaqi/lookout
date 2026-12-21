@@ -2,9 +2,10 @@ use crate::{
     agent::Agent,
     click_ipc::{Clicks, InputAction},
     conversation::{Conversation, Outcome, Turn},
-    desktop_overlay::{self, Layout},
+    desktop_overlay,
     live_screen::{LiveScreen, Snapshot},
     screen_ipc::{DesktopScreen, Highlight},
+    x11_layout::Layout,
 };
 use lookout::{Ending, Reply, Step, StepOutcome};
 use lookout_inference::{CodexTurn, LocalVision};
