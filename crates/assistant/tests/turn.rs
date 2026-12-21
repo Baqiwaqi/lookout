@@ -334,3 +334,119 @@ async fn opening_an_application_outside_a_task_fails_the_turn() {
     assert!(session.history().is_empty());
     assert!(ask(&open, Some(&source), "Open Chrome").await.is_err());
 }
+
+struct ZoomScreen;
+
+impl Capture for ZoomScreen {
+    async fn capture(&self) -> Result<Frame> {
+        Ok(Frame {
+            png: vec![],
+            width: 100,
+            height: 50,
+        })
+    }
+
+    async fn zoom(&self, _: &Frame, _: &Point) -> Option<Zoom> {
+        Some(Zoom {
+            frame: Frame {
+                png: vec![1],
+                width: 40,
+                height: 20,
+            },
+            guess: Point { x: 20, y: 10 },
+            origin: Point { x: 100, y: 50 },
+            source_width: 400,
+            source_height: 200,
+        })
+    }
+}
+
+struct Refiner(fn(View<'_>) -> Decision, fn(&Zoom) -> Refinement);
+
+impl Model for Refiner {
+    async fn decide(
+        &self,
+        _: &[Exchange],
+        _: &str,
+        _: &[Step],
+        view: View<'_>,
+    ) -> Result<Decision> {
+        Ok(self.0(view))
+    }
+
+    fn refines(&self) -> bool {
+        true
+    }
+
+    async fn refine(&self, _: &str, _: &str, _: Option<&Input>, zoom: &Zoom) -> Result<Refinement> {
+        Ok(self.1(zoom))
+    }
+}
+
+#[tokio::test]
+async fn refinement_maps_a_zoom_point_back_to_native_and_overview_coordinates() -> Result<()> {
+    let model = Refiner(
+        |view| match view {
+            View::Observed(_) => {
+                Decision::Propose(Point { x: 30, y: 15 }, "Send".into(), Input::Click)
+            }
+            _ => Decision::Observe,
+        },
+        |_| Refinement::Point(Point { x: 24, y: 12 }),
+    );
+    let mut events = Vec::new();
+    let mut session = Session::default();
+    let reply = session
+        .ask(&model, Some(&ZoomScreen), "Click Send", |e| events.push(e))
+        .await?;
+    assert_eq!(events, [Started, TEXT, Capturing, IMAGE, IMAGE, Completed]);
+    assert_eq!(
+        reply,
+        Reply::Highlight {
+            frame: Frame {
+                png: vec![],
+                width: 100,
+                height: 50,
+            },
+            point: Point { x: 31, y: 15 },
+            exact: Some(ExactPoint {
+                point: Point { x: 124, y: 62 },
+                width: 400,
+                height: 200,
+            }),
+            input: Some(Input::Click),
+            text: "Send".into(),
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_refinement_stops_an_input_step_and_rejects_out_of_bounds_points() -> Result<()> {
+    let missing_click = Refiner(
+        |view| match view {
+            View::Observed(_) => {
+                Decision::Propose(Point { x: 30, y: 15 }, "Send".into(), Input::Click)
+            }
+            _ => Decision::Observe,
+        },
+        |_| Refinement::Missing("Send is not visible in the close-up.".into()),
+    );
+    assert_eq!(
+        ask(&missing_click, Some(&ZoomScreen), "Click Send").await?,
+        Reply::Stuck("Send is not visible in the close-up.".into())
+    );
+    let outside = Refiner(
+        |view| match view {
+            View::Observed(_) => Decision::Point(Point { x: 30, y: 15 }, "Send".into()),
+            _ => Decision::Observe,
+        },
+        |_| Refinement::Point(Point { x: 40, y: 10 }),
+    );
+    assert!(
+        ask(&outside, Some(&ZoomScreen), "Where is Send?")
+            .await
+            .is_err()
+    );
+    Ok(())
+}

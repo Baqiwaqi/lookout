@@ -45,10 +45,21 @@ pub(super) fn marked_preview_rgb(image: &RgbImage, point: &Point) -> Result<Stri
     Ok(STANDARD.encode(encode_fast_rgb(&crop)?))
 }
 
+pub(super) fn preview_dimensions(frame_width: u32, frame_height: u32) -> (u32, u32) {
+    (
+        frame_width.min(PREVIEW_WIDTH),
+        frame_height.min(PREVIEW_HEIGHT),
+    )
+}
+
+pub(super) fn marked_preview_crop(mut crop: RgbImage, center: &Point) -> Result<String> {
+    draw_ring_rgb(&mut crop, center);
+    Ok(STANDARD.encode(encode_fast_rgb(&crop)?))
+}
+
 fn crop_around(image: &RgbImage, point: &Point) -> (RgbImage, Point) {
     let (frame_width, frame_height) = image.dimensions();
-    let width = frame_width.min(PREVIEW_WIDTH);
-    let height = frame_height.min(PREVIEW_HEIGHT);
+    let (width, height) = preview_dimensions(frame_width, frame_height);
     let x = point.x.saturating_sub(width / 2).min(frame_width - width);
     let y = point
         .y
@@ -62,7 +73,7 @@ fn crop_around(image: &RgbImage, point: &Point) -> (RgbImage, Point) {
     (crop, center)
 }
 
-fn draw_ring_rgb(image: &mut RgbImage, point: &Point) {
+pub(super) fn draw_ring_rgb(image: &mut RgbImage, point: &Point) {
     for (x, y, pixel) in image.enumerate_pixels_mut() {
         if let Some(color) = ring_color(x, y, point) {
             *pixel = Rgb(color);
@@ -150,7 +161,7 @@ fn exceeds_frame(width: u32, height: u32) -> bool {
     width > MAX_FRAME_WIDTH || height > MAX_FRAME_HEIGHT
 }
 
-fn encode_fast_rgb(image: &RgbImage) -> Result<Vec<u8>> {
+pub(super) fn encode_fast_rgb(image: &RgbImage) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive);

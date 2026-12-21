@@ -307,8 +307,23 @@ async fn present_reply(
     screen: &mut DesktopScreen,
 ) -> (Option<String>, Option<String>) {
     match reply {
-        Some(Reply::Highlight { frame, point, .. }) => {
-            screen.present(Highlight { frame, point }, None, None).await
+        Some(Reply::Highlight {
+            frame,
+            point,
+            exact,
+            ..
+        }) => {
+            screen
+                .present(
+                    Highlight {
+                        frame,
+                        point,
+                        exact,
+                    },
+                    None,
+                    None,
+                )
+                .await
         }
         _ => (None, None),
     }

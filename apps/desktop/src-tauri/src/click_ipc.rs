@@ -200,8 +200,9 @@ impl Target {
         live: u32,
     ) -> Option<Self> {
         let size = capture.original_size()?;
-        let point = layout.input_point(size, &highlight.point, highlight.frame_size())?;
-        let position = layout.locate(size, &highlight.point, highlight.frame_size())?;
+        let (target_point, target_space) = highlight.desktop_target();
+        let point = layout.input_point(size, target_point, target_space)?;
+        let position = layout.locate(size, target_point, target_space)?;
         let patch = capture.click_patch(point.x, point.y)?;
         let executor = X11Click::open(patch)?;
         let control = executor.identify(point)?;

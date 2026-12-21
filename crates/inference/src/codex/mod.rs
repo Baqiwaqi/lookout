@@ -5,7 +5,7 @@ mod tests;
 use crate::screen_reply;
 use anyhow::{Context, Result, ensure};
 use app_server::AppServer;
-use lookout::{Decision, Exchange, Frame, Model, Step, View};
+use lookout::{Decision, Exchange, Frame, Input, Model, Refinement, Step, View, Zoom};
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 use tokio::time::timeout;
@@ -100,7 +100,11 @@ impl CodexTurn {
                 return self.hold_screen_request(turn, &message, view);
             }
             if turn.is_completed_by(method, params) {
-                return answer.into_decision(params, view);
+                let decision = answer.into_decision(params, view)?;
+                if matches!(decision, Decision::Point(..) | Decision::Propose(..)) {
+                    *self.pending.lock().unwrap() = Some(Pending::Refining(turn.into_thread()));
+                }
+                return Ok(decision);
             }
             if turn.matches(params) {
                 answer.follow(method, params, view, &self.delta)?;
@@ -132,6 +136,41 @@ impl CodexTurn {
         }));
         Ok(Decision::Observe)
     }
+
+    async fn refine_with(
+        &self,
+        question: &str,
+        text: &str,
+        input: Option<&Input>,
+        zoom: &Zoom,
+        launch: impl FnOnce() -> Result<AppServer>,
+    ) -> Result<Refinement> {
+        let pending = self.pending.lock().unwrap().take();
+        let thread = match pending {
+            Some(Pending::Refining(thread)) => thread,
+            _ => Thread::open(launch()?, false).await?,
+        };
+        let turn = thread.start_refinement(question, text, input, zoom).await?;
+        self.listen_refinement(turn, zoom).await
+    }
+
+    async fn listen_refinement(&self, mut turn: ActiveTurn, zoom: &Zoom) -> Result<Refinement> {
+        let mut answer = FinalAnswer::default();
+        loop {
+            let message = turn.server.receive().await?;
+            let params = &message["params"];
+            let method = message["method"]
+                .as_str()
+                .context("Unexpected Codex response")?;
+            ensure!(message.get("id").is_none(), "Unexpected Codex tool request");
+            if turn.is_completed_by(method, params) {
+                return answer.into_refinement(params, zoom);
+            }
+            if turn.matches(params) {
+                answer.follow(method, params, View::Observed(&zoom.frame), |_| {})?;
+            }
+        }
+    }
 }
 
 impl Model for CodexTurn {
@@ -149,11 +188,31 @@ impl Model for CodexTurn {
         .await
         .context("Codex timed out")?
     }
+
+    fn refines(&self) -> bool {
+        true
+    }
+
+    async fn refine(
+        &self,
+        question: &str,
+        text: &str,
+        input: Option<&Input>,
+        zoom: &Zoom,
+    ) -> Result<Refinement> {
+        timeout(
+            Duration::from_secs(90),
+            self.refine_with(question, text, input, zoom, AppServer::launch),
+        )
+        .await
+        .context("Codex timed out")?
+    }
 }
 
 enum Pending {
     Direct(Option<Thread>),
     Requested(ScreenRequest),
+    Refining(Thread),
 }
 
 struct Thread {
@@ -180,14 +239,38 @@ impl Thread {
         steps: &[Step],
         view: View<'_>,
     ) -> Result<ActiveTurn> {
+        let schema = (!matches!(view, View::Disabled)).then(screen_reply::schema);
+        self.start_turn(turn_input(history, question, steps, view), schema)
+            .await
+    }
+
+    async fn start_refinement(
+        self,
+        question: &str,
+        text: &str,
+        input: Option<&Input>,
+        zoom: &Zoom,
+    ) -> Result<ActiveTurn> {
+        let items = vec![
+            json!({"type":"text","text":screen_reply::refine_instructions(question, text, input, zoom),"text_elements":[]}),
+            screen_reply::image(&zoom.frame),
+        ];
+        self.start_turn(items, Some(screen_reply::refine_schema()))
+            .await
+    }
+
+    async fn start_turn(
+        self,
+        input: Vec<Value>,
+        output_schema: Option<Value>,
+    ) -> Result<ActiveTurn> {
         let Self {
             mut server,
             thread_id,
         } = self;
-        let mut params = json!({"threadId":thread_id, "effort":"low"});
-        params["input"] = Value::Array(turn_input(history, question, steps, view));
-        if !matches!(view, View::Disabled) {
-            params["outputSchema"] = screen_reply::schema();
+        let mut params = json!({"threadId":thread_id, "effort":"low", "input":input});
+        if let Some(schema) = output_schema {
+            params["outputSchema"] = schema;
         }
         let result = server.request("turn/start", params).await?;
         let turn_id = result["turn"]["id"]
@@ -290,6 +373,13 @@ impl ActiveTurn {
     fn matches(&self, params: &Value) -> bool {
         params["threadId"] == self.thread_id && params["turnId"] == self.turn_id
     }
+
+    fn into_thread(self) -> Thread {
+        Thread {
+            server: self.server,
+            thread_id: self.thread_id,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -337,6 +427,12 @@ impl FinalAnswer {
             View::Disabled => Ok(Decision::Answer(text)),
             _ => screen_reply::parse(&text, view),
         }
+    }
+
+    fn into_refinement(self, params: &Value, zoom: &Zoom) -> Result<Refinement> {
+        ensure!(params["turn"]["status"] == "completed", "Codex turn failed");
+        let text = self.text.context("No final Codex answer")?;
+        screen_reply::parse_refinement(&text, zoom)
     }
 }
 

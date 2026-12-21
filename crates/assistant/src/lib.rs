@@ -19,10 +19,33 @@ pub struct Frame {
     pub height: u32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Point {
     pub x: u32,
     pub y: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExactPoint {
+    pub point: Point,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Zoom {
+    pub frame: Frame,
+    pub guess: Point,
+    pub origin: Point,
+    pub source_width: u32,
+    pub source_height: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Refinement {
+    Keep,
+    Point(Point),
+    Missing(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +71,7 @@ pub enum Reply {
     Highlight {
         frame: Frame,
         point: Point,
+        exact: Option<ExactPoint>,
         input: Option<Input>,
         text: String,
     },
@@ -83,10 +107,28 @@ pub trait Model {
         steps: &[Step],
         view: View<'_>,
     ) -> impl Future<Output = Result<Decision>> + Send;
+
+    fn refines(&self) -> bool {
+        false
+    }
+
+    fn refine(
+        &self,
+        _question: &str,
+        _text: &str,
+        _input: Option<&Input>,
+        _zoom: &Zoom,
+    ) -> impl Future<Output = Result<Refinement>> + Send {
+        std::future::ready(Ok(Refinement::Keep))
+    }
 }
 
 pub trait Capture {
     fn capture(&self) -> impl Future<Output = Result<Frame>> + Send;
+
+    fn zoom(&self, _frame: &Frame, _point: &Point) -> impl Future<Output = Option<Zoom>> + Send {
+        std::future::ready(None)
+    }
 }
 
 pub fn plain_line(text: &str) -> bool {

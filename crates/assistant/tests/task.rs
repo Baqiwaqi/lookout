@@ -265,6 +265,7 @@ async fn continuation_captures_first_and_never_offers_available() {
         Proposal {
             frame: frame(),
             point: Point { x: 2, y: 3 },
+            exact: None,
             input: Input::Click,
             text: "Button 1".into(),
         }

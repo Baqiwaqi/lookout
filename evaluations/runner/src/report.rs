@@ -210,6 +210,7 @@ mod tests {
                 height: 560,
             },
             point: Point { x: 811, y: 101 },
+            exact: None,
             input: None,
             text: "Search".into(),
         };

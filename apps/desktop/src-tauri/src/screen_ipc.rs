@@ -6,7 +6,7 @@ use crate::{
     desktop_overlay::{self, Layout},
     live_screen::{LiveScreen, OPEN_SETTLE},
 };
-use lookout::{Frame, Input, Point, Proposal, Screen, StepOutcome};
+use lookout::{ExactPoint, Frame, Input, Point, Proposal, Screen, StepOutcome};
 use lookout_observation::DesktopCapture;
 use std::{
     future::pending,
@@ -22,11 +22,15 @@ const FRAME_WAIT: Duration = Duration::from_secs(3);
 pub(crate) struct Highlight {
     pub frame: Frame,
     pub point: Point,
+    pub exact: Option<ExactPoint>,
 }
 
 impl Highlight {
-    pub(crate) fn frame_size(&self) -> (u32, u32) {
-        (self.frame.width, self.frame.height)
+    pub(crate) fn desktop_target(&self) -> (&Point, (u32, u32)) {
+        match &self.exact {
+            Some(exact) => (&exact.point, (exact.width, exact.height)),
+            None => (&self.point, (self.frame.width, self.frame.height)),
+        }
     }
 }
 
@@ -51,7 +55,8 @@ impl DesktopScreen {
         let mut target = None;
         if let (Some(layout), Some(capture)) = (self.layout.clone(), self.source.as_deref())
             && let Some(size) = capture.original_size()
-            && let Some(position) = layout.locate(size, &highlight.point, highlight.frame_size())
+            && let (target_point, target_space) = highlight.desktop_target()
+            && let Some(position) = layout.locate(size, target_point, target_space)
         {
             target = Target::prepare(&layout, capture, &highlight, self.live);
             let check = self.target_check(capture, &highlight.point);
@@ -63,9 +68,13 @@ impl DesktopScreen {
             });
         }
         let source = self.source.clone();
-        let Highlight { frame, point } = highlight;
+        let Highlight {
+            frame,
+            point,
+            exact,
+        } = highlight;
         let marker = tokio::task::spawn_blocking(move || match source {
-            Some(source) => source.marked_preview(frame, &point).ok(),
+            Some(source) => source.marked_preview(frame, &point, exact.as_ref()).ok(),
             None => lookout_observation::marked_preview(frame, &point).ok(),
         })
         .await
@@ -150,13 +159,22 @@ impl Screen for DesktopScreen {
         let Proposal {
             frame,
             point,
+            exact,
             input,
             text,
         } = proposal;
         let action = InputAction::from(&input);
         let (report, result) = oneshot::channel();
         let (marker, click_id) = self
-            .present(Highlight { frame, point }, Some(input), Some(report))
+            .present(
+                Highlight {
+                    frame,
+                    point,
+                    exact,
+                },
+                Some(input),
+                Some(report),
+            )
             .await;
         let offered = click_id.is_some();
         let step = AskOutcome::Step {
