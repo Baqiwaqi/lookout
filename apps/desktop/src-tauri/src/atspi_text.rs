@@ -25,6 +25,19 @@ pub(crate) struct Owner {
     pub pid: u32,
     pub client: Bounds,
     pub frame: Bounds,
+    pub scale: i32,
+}
+
+impl Owner {
+    fn matches(&self, (x, y, width, height): Bounds) -> Option<bool> {
+        let native = (
+            x.checked_mul(self.scale)?,
+            y.checked_mul(self.scale)?,
+            width.checked_mul(self.scale)?,
+            height.checked_mul(self.scale)?,
+        );
+        Some([self.client, self.frame].contains(&native))
+    }
 }
 
 pub(crate) enum InsertError {
@@ -260,7 +273,7 @@ fn connection_pid(bus: &DBusConnection, name: &str) -> Option<u32> {
 }
 
 fn frames_owner(bus: &DBusConnection, owner: &Owner, window: &Object) -> Option<bool> {
-    Some([owner.client, owner.frame].contains(&bounds(bus, window)?))
+    owner.matches(bounds(bus, window)?)
 }
 
 fn only_match(matched: Option<Object>, seen: bool) -> Option<Option<Object>> {
@@ -399,6 +412,22 @@ fn resolve(bus: &DBusConnection, owner: &Owner, point: (i32, i32)) -> Option<Fie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_accessible_windows_without_rounding_the_native_owner() {
+        let owner = Owner {
+            pid: 7,
+            client: (629, 65, 2580, 1964),
+            frame: (620, 60, 2600, 1980),
+            scale: 2,
+        };
+        assert_eq!(owner.matches((310, 30, 1300, 990)), Some(true));
+        assert_eq!(owner.matches((314, 32, 1290, 982)), Some(false));
+        assert_eq!(owner.matches((315, 33, 1290, 982)), Some(false));
+        assert_eq!(owner.matches((i32::MAX, 30, 1300, 990)), None);
+        assert!(only_match(None, false).unwrap().is_none());
+        assert!(only_match(None, true).is_none());
+    }
 
     #[test]
     fn only_a_single_nonempty_line_can_be_inserted() {

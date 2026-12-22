@@ -533,3 +533,109 @@ async fn an_available_screen_turn_can_open_an_application_without_observing() {
             .ends_with(screen_reply::OPEN_RULE)
     );
 }
+
+fn fake_refine_server(initial: &str, refined: &str, log: &std::path::Path) -> AppServer {
+    let mut command = Command::new("sh");
+    command
+        .args([
+            "-ec",
+            r#"
+        read_request() { IFS= read -r line && printf '%s\n' "$line" >> "$1"; }
+        read_request "$1"
+        echo '{"id":1,"result":{}}'
+        read_request "$1"
+        read_request "$1"
+        echo '{"id":2,"result":{"config":{}}}'
+        read_request "$1"
+        echo '{"id":3,"result":{"thread":{"id":"t","ephemeral":true},"modelProvider":"openai","approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}}}'
+        read_request "$1"
+        echo '{"id":4,"result":{"data":[],"nextCursor":null}}'
+        read_request "$1"
+        echo '{"id":5,"result":{"turn":{"id":"u"}}}'
+        printf '%s\n' "$2"
+        read_request "$1"
+        echo '{"id":6,"result":{"turn":{"id":"r"}}}'
+        printf '%s\n' "$3"
+    "#,
+            "fake-codex",
+        ])
+        .arg(log)
+        .arg(initial)
+        .arg(refined);
+    AppServer::spawn(command).unwrap()
+}
+
+fn sample_zoom() -> Zoom {
+    Zoom {
+        frame: frame(480, 320, vec![4, 5]),
+        guess: Point { x: 240, y: 160 },
+        origin: Point { x: 100, y: 50 },
+        source_width: 1920,
+        source_height: 1080,
+    }
+}
+
+#[tokio::test]
+async fn refinement_reuses_the_same_thread_and_parses_crop_coordinates() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let initial = final_answer(click_reply());
+    let refined = final_answer(json!({"point":{"x":255,"y":162},"text":"Search"}))
+        .replace(r#""u""#, r#""r""#);
+    let server = fake_refine_server(&initial, &refined, log.path());
+    let overview = frame(9, 3, vec![1]);
+    let codex = CodexTurn::new(|_| panic!("No JSON should stream"));
+    let decision = codex
+        .advance_with(&[], "Click Search", &[], View::Observed(&overview), || {
+            Ok(server)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        decision,
+        Decision::Propose(Point { x: 8, y: 2 }, _, Input::Click)
+    ));
+    let zoom = sample_zoom();
+    let result = codex
+        .refine_with("Click Search", "Search", Some(&Input::Click), &zoom, || {
+            panic!("Expected refinement to reuse the open Codex thread")
+        })
+        .await
+        .unwrap();
+    assert_eq!(result, Refinement::Point(Point { x: 255, y: 162 }));
+    let sent = requests(log.path());
+    assert_eq!(sent.len(), 7);
+    assert_eq!(sent[6]["method"], "turn/start");
+    assert_eq!(sent[6]["params"]["threadId"], "t");
+    assert_eq!(
+        sent[6]["params"]["outputSchema"],
+        screen_reply::refine_schema()
+    );
+    assert_eq!(
+        sent[6]["params"]["input"][1]["url"],
+        "data:image/png;base64,BAU="
+    );
+}
+
+#[test]
+fn parses_refinement_hits_misses_and_bounds() {
+    let zoom = Zoom {
+        frame: frame(480, 320, vec![1]),
+        guess: Point { x: 240, y: 160 },
+        origin: Point { x: 0, y: 0 },
+        source_width: 1920,
+        source_height: 1080,
+    };
+    assert_eq!(
+        screen_reply::parse_refinement(r#"{"point":{"x":12,"y":34},"text":"Send"}"#, &zoom)
+            .unwrap(),
+        Refinement::Point(Point { x: 12, y: 34 })
+    );
+    assert_eq!(
+        screen_reply::parse_refinement(r#"{"point":null,"text":"Not visible"}"#, &zoom).unwrap(),
+        Refinement::Missing("Not visible".into())
+    );
+    assert!(
+        screen_reply::parse_refinement(r#"{"point":{"x":480,"y":34},"text":"Send"}"#, &zoom)
+            .is_err()
+    );
+}

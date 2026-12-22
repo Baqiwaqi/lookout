@@ -153,16 +153,21 @@ impl X11Click {
         frame_window: u32,
         scale: i32,
     ) -> Option<Owner> {
-        let client = self.bounds(client_window, scale)?;
+        let client = self.bounds(client_window)?;
         let frame = if client_window == frame_window {
             client
         } else {
-            self.bounds(frame_window, scale)?
+            self.bounds(frame_window)?
         };
-        Some(Owner { pid, client, frame })
+        (scale > 0).then_some(Owner {
+            pid,
+            client,
+            frame,
+            scale,
+        })
     }
 
-    fn bounds(&self, window: u32, scale: i32) -> Option<Bounds> {
+    fn bounds(&self, window: u32) -> Option<Bounds> {
         let origin = self
             .connection
             .translate_coordinates(window, self.root, 0, 0)
@@ -170,12 +175,11 @@ impl X11Click {
             .reply()
             .ok()?;
         let size = self.connection.get_geometry(window).ok()?.reply().ok()?;
-        let logical = |n: i32| (scale > 0 && n % scale == 0).then(|| n / scale);
         Some((
-            logical(origin.dst_x.into())?,
-            logical(origin.dst_y.into())?,
-            logical(size.width.into())?,
-            logical(size.height.into())?,
+            origin.dst_x.into(),
+            origin.dst_y.into(),
+            size.width.into(),
+            size.height.into(),
         ))
     }
 

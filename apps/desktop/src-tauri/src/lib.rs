@@ -15,6 +15,7 @@ pub mod speech;
 pub mod speech_ipc;
 mod x11_click;
 mod x11_keys;
+mod x11_layout;
 
 #[cfg(test)]
 mod tests {

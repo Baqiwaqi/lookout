@@ -1,5 +1,5 @@
 use crate::{
-    Capture, Exchange, Frame, Input, Model, Point, Reply, TurnEvent,
+    Capture, ExactPoint, Exchange, Frame, Input, Model, Point, Reply, TurnEvent,
     turn::{Turn, run_turn},
 };
 use std::{
@@ -37,6 +37,7 @@ pub struct Step {
 pub struct Proposal {
     pub frame: Frame,
     pub point: Point,
+    pub exact: Option<ExactPoint>,
     pub input: Input,
     pub text: String,
 }
@@ -250,11 +251,13 @@ fn into_proposal(reply: Reply) -> Result<Proposal, Reply> {
         Reply::Highlight {
             frame,
             point,
+            exact,
             input: Some(input),
             text,
         } => Ok(Proposal {
             frame,
             point,
+            exact,
             input,
             text,
         }),

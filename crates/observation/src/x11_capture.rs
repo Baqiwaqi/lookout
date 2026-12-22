@@ -1,7 +1,7 @@
-use crate::png;
+use crate::{png, zoom};
 use anyhow::{Context, Result, ensure};
 use image::{GenericImageView, RgbImage};
-use lookout::{Frame, Point};
+use lookout::{Frame, Point, Zoom};
 use std::sync::{Arc, Mutex};
 use x11rb::{
     connection::Connection,
@@ -61,6 +61,31 @@ impl X11Frame {
 
     pub(super) fn marked_preview(&self, point: &Point) -> Result<String> {
         png::marked_preview_rgb(&self.0.rgb, point)
+    }
+
+    pub(super) fn marked_preview_native(&self, point: &Point) -> Result<String> {
+        let (source_w, source_h) = self.0.size;
+        ensure!(
+            point.x < source_w && point.y < source_h,
+            "Marker does not match the screenshot"
+        );
+        let (width, height) = png::preview_dimensions(source_w, source_h);
+        let left = point.x.saturating_sub(width / 2).min(source_w - width);
+        let top = point.y.saturating_sub(height / 2).min(source_h - height);
+        let crop = RgbImage::from_fn(width, height, |x, y| self.pixel(left + x, top + y));
+        let center = Point {
+            x: point.x - left,
+            y: point.y - top,
+        };
+        png::marked_preview_crop(crop, &center)
+    }
+
+    pub(super) fn zoom(&self, overview: (u32, u32), point: Point) -> Option<Zoom> {
+        let area = zoom::region(self.0.size, overview, point)?;
+        let crop = RgbImage::from_fn(area.width, area.height, |x, y| {
+            self.pixel(area.origin.x + x, area.origin.y + y)
+        });
+        zoom::finish(crop, self.0.size, area).ok()
     }
 
     fn from_bgrx(size: (u32, u32), bgrx: Vec<u8>) -> Result<Self> {
