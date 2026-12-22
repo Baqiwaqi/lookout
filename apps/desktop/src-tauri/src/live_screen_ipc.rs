@@ -4,6 +4,7 @@ use crate::{
     desktop_overlay,
     live_screen::{DURATION, Delivery, LiveScreen, StepConsent},
     screen_consent::{self, Recipient},
+    window_dock,
 };
 use gtk::{gdk, prelude::*};
 use lookout_inference::CodexTurn;
@@ -45,6 +46,7 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
     window.state::<Clicks>().clear();
     desktop_overlay::dismiss();
     begin_sharing(window, status, delivery, steps)?;
+    window_dock::dock(&parent);
     Ok(true)
 }
 
@@ -95,6 +97,12 @@ fn begin_sharing(
             _ = prepare_direct_turns(sender), if direct => LiveStatus::Ended,
         };
         live.stop(Some(id));
+        let host = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(parent) = host.gtk_window() {
+                window_dock::release(&parent);
+            }
+        });
         let _ = status.send(end);
     });
     Ok(())

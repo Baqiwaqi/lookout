@@ -450,3 +450,29 @@ async fn missing_refinement_stops_an_input_step_and_rejects_out_of_bounds_points
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_scroll_step_uses_the_first_point_without_a_close_up() -> Result<()> {
+    let scroll = Refiner(
+        |view| match view {
+            View::Observed(_) => Decision::Propose(
+                Point { x: 30, y: 15 },
+                "Results".into(),
+                Input::Scroll(Direction::Down),
+            ),
+            _ => Decision::Observe,
+        },
+        |_| panic!("A scroll step needs no close-up"),
+    );
+    let reply = ask(&scroll, Some(&ZoomScreen), "Show more results").await?;
+    assert!(matches!(
+        reply,
+        Reply::Highlight {
+            point: Point { x: 30, y: 15 },
+            exact: None,
+            input: Some(Input::Scroll(Direction::Down)),
+            ..
+        }
+    ));
+    Ok(())
+}

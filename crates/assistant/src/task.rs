@@ -1,5 +1,5 @@
 use crate::{
-    Capture, ExactPoint, Exchange, Frame, Input, Model, Point, Reply, TurnEvent,
+    Capture, Direction, ExactPoint, Exchange, Frame, Input, Model, Point, Reply, TurnEvent,
     turn::{Turn, run_turn},
 };
 use std::{
@@ -106,9 +106,11 @@ pub fn describe(steps: &[Step]) -> String {
 
 fn describe_action(kind: &StepKind, text: &str) -> String {
     match kind {
-        StepKind::Input(Input::Click) => format!("click {text:?}"),
+        StepKind::Input(Input::Click | Input::ClickMoving) => format!("click {text:?}"),
         StepKind::Input(Input::Type(value)) => format!("type {value:?} into {text:?}"),
         StepKind::Input(Input::Enter) => format!("press Enter in {text:?}"),
+        StepKind::Input(Input::Scroll(Direction::Up)) => format!("scroll up in {text:?}"),
+        StepKind::Input(Input::Scroll(Direction::Down)) => format!("scroll down in {text:?}"),
         StepKind::Open => format!("open {text:?}"),
     }
 }

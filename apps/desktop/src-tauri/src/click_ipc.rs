@@ -6,6 +6,7 @@ use crate::{
     },
     desktop_overlay,
     live_screen::{LiveScreen, OPEN_SETTLE, SETTLE, StepConsent},
+    window_dock,
     x11_click::X11Click,
     x11_keys::KeyError,
     x11_layout::Layout,
@@ -31,6 +32,7 @@ const LIFETIME: Duration = Duration::from_secs(30);
 const ARM_DELAY: Duration = Duration::from_millis(600);
 const STALE: &str = "Target changed or expired. Ask again.";
 const FAILED: &str = "Could not verify the action. Check the target.";
+const COVERED: &str = "Lookout was in the way and moved aside.";
 const NO_FIELD: &str = "No accessible text field here. Ask again.";
 const ONE_LINE: &str = "Enter needs a one-line accessible text field. Ask again.";
 const TYPING_UNVERIFIED: &str = "Could not verify typing. Check the field.";
@@ -44,8 +46,10 @@ const OPEN_HELP: &str = "Lookout starts this application without a file or an ad
 #[serde(rename_all = "snake_case")]
 pub enum InputAction {
     Click,
+    ClickMoving,
     Type,
     Enter,
+    Scroll,
     Open,
 }
 
@@ -55,6 +59,8 @@ impl InputAction {
             Self::Click => Some(Gesture::Click),
             Self::Type => Some(Gesture::Type),
             Self::Enter => Some(Gesture::Enter),
+            Self::ClickMoving => Some(Gesture::ClickMoving),
+            Self::Scroll => Some(Gesture::Scroll),
             Self::Open => None,
         }
     }
@@ -66,6 +72,8 @@ impl From<&Input> for InputAction {
             Input::Click => Self::Click,
             Input::Type(_) => Self::Type,
             Input::Enter => Self::Enter,
+            Input::ClickMoving => Self::ClickMoving,
+            Input::Scroll(_) => Self::Scroll,
         }
     }
 }
@@ -200,10 +208,11 @@ impl Target {
         capture: &DesktopCapture,
         point: DesktopPoint,
         live: u32,
+        input: Option<&Input>,
     ) -> Option<Self> {
         let position = layout.logical(point);
         let patch = capture.click_patch(point.x, point.y)?;
-        let executor = X11Click::open(patch)?;
+        let executor = X11Click::open(patch, input)?;
         let control = executor.identify(point)?;
         let mut confirmation = ClickConfirmation::default();
         let id = confirmation.propose(control, point).ok()?;
@@ -353,7 +362,7 @@ impl InputReview {
                 Some(Approved::from_review(spot, Some(text.to_owned())))
             }
             (Gesture::Type, _) => None,
-            (Gesture::Click | Gesture::Enter, _) => Some(Approved::from_review(spot, None)),
+            (_, _) => Some(Approved::from_review(spot, None)),
         })
     }
 
@@ -372,7 +381,7 @@ impl InputReview {
         gesture: Gesture,
     ) -> Result<Spot, &'static str> {
         let missing = match gesture {
-            Gesture::Click => return Ok(Spot::Click),
+            Gesture::Click | Gesture::ClickMoving | Gesture::Scroll => return Ok(Spot::Click),
             Gesture::Type => NO_FIELD,
             Gesture::Enter => ONE_LINE,
         };
@@ -514,8 +523,10 @@ impl InputReview {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gesture {
     Click,
+    ClickMoving,
     Type,
     Enter,
+    Scroll,
 }
 
 struct Reviewing<'a> {
@@ -678,6 +689,9 @@ fn run_input_review(
     mut input: InputReview,
     gesture: Gesture,
 ) -> Result<bool, ReviewError> {
+    if window_dock::uncover(&reviewing.parent, input.target.position) {
+        return Err(COVERED.into());
+    }
     if !input.valid(reviewing) {
         return Err(STALE.into());
     }
@@ -751,6 +765,16 @@ fn wording(gesture: Gesture, keyboard: bool) -> (&'static str, &'static str, &'s
             "Lookout will recheck this area locally, move the pointer and left-click once. Cancel if the red ring is in the wrong place.",
             "Click once",
         ),
+        Gesture::ClickMoving => (
+            "Click the marked spot once?",
+            "The picture here is moving, so Lookout only rechecks that the same window is still there. It moves the pointer and left-clicks once. Cancel if the red ring is in the wrong place.",
+            "Click once",
+        ),
+        Gesture::Scroll => (
+            "Scroll at the marked spot?",
+            "Lookout moves the pointer to the red ring and turns the mouse wheel by about half a screen.",
+            "Scroll once",
+        ),
         Gesture::Type if keyboard => (
             "Type at the marked spot with the keyboard?",
             "Lookout cannot check this field. It will click the marked spot, wait for that window to take focus and type one line with the keyboard, without pressing Enter. Cancel if the red ring is not on a text field.",
@@ -795,7 +819,7 @@ fn show_preview(dialog: &gtk::MessageDialog, pixels: &Pixbuf) {
 fn proposed_text(proposal: Option<&Input>) -> Option<&str> {
     match proposal {
         Some(Input::Type(value)) => Some(value),
-        Some(Input::Click | Input::Enter) | None => None,
+        Some(Input::Click | Input::ClickMoving | Input::Enter | Input::Scroll(_)) | None => None,
     }
 }
 
@@ -870,6 +894,7 @@ fn key_failure(error: KeyError, keys_not_sent: &'static str) -> &'static str {
 mod tests {
     use super::*;
     use crate::click_confirmation::{Control, DesktopPoint};
+    use lookout::Direction;
 
     impl Proposed for ProposalId {
         fn id(&self) -> ProposalId {
@@ -984,7 +1009,7 @@ mod tests {
                 "{error}"
             );
         }
-        for error in [STALE, NO_FIELD, ONE_LINE, LAYOUT, "Unexpected"] {
+        for error in [STALE, COVERED, NO_FIELD, ONE_LINE, LAYOUT, "Unexpected"] {
             assert_eq!(
                 step_outcome(&Err(error.into())),
                 StepOutcome::Stale,
@@ -1031,6 +1056,8 @@ mod tests {
             input(Some(Input::Click)),
             input(Some(Input::Type("Tim".into()))),
             input(Some(Input::Enter)),
+            input(Some(Input::ClickMoving)),
+            input(Some(Input::Scroll(Direction::Down))),
             Step::Open(firefox()),
         ];
         for step in &proposed {

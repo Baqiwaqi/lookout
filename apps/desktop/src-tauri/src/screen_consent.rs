@@ -3,7 +3,7 @@ use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, pr
 
 const TITLE: &str = "Start a Lookout session for 30 minutes?";
 const CAPTURE: &str = "Lookout captures your entire desktop about once a second, including other windows and notifications.";
-const CHOICE: &str = "Choose whether Lookout asks before each click, typed line, key press and opened application, or carries them out without asking during this session. You can stop a task in the Lookout window and end the session at any time.";
+const CHOICE: &str = "Choose whether Lookout asks before each click, scroll, typed line, key press and opened application, or carries them out without asking during this session. You can stop a task in the Lookout window and end the session at any time.";
 
 pub(crate) enum Recipient<'a> {
     Codex,

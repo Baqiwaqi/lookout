@@ -1,6 +1,6 @@
 use super::*;
 use crate::task_rules::{STUCK_ONLY_WHEN, TYPING_RULE};
-use lookout::{Input, Point, StepKind, StepOutcome};
+use lookout::{Direction, Input, Point, StepKind, StepOutcome};
 use std::{fs, sync::Arc};
 use tokio::process::Command;
 
@@ -350,7 +350,16 @@ async fn requested_screenshot_can_propose_typing_its_own_wording_but_cannot_exec
     assert_eq!(sent[3]["params"]["sandbox"], "read-only");
     assert_eq!(
         sent[5]["params"]["outputSchema"]["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", "open", null])
+        json!([
+            "click",
+            "click_moving",
+            "type",
+            "enter",
+            "scroll_up",
+            "scroll_down",
+            "open",
+            null
+        ])
     );
     assert_eq!(image_count(&sent), 1);
     assert_eq!(sent.len(), 8);
@@ -374,7 +383,16 @@ async fn continuation_without_pending_state_opens_a_fresh_thread() {
     assert_eq!(image_count(&sent), 1);
     assert_eq!(
         sent[5]["params"]["outputSchema"]["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", "open", null])
+        json!([
+            "click",
+            "click_moving",
+            "type",
+            "enter",
+            "scroll_up",
+            "scroll_down",
+            "open",
+            null
+        ])
     );
 }
 
@@ -455,7 +473,16 @@ fn screen_instructions_let_the_model_write_open_wording() {
 fn schema_offers_only_click_type_enter_and_open() {
     assert_eq!(
         screen_reply::schema()["properties"]["action"]["enum"],
-        json!(["click", "type", "enter", "open", null])
+        json!([
+            "click",
+            "click_moving",
+            "type",
+            "enter",
+            "scroll_up",
+            "scroll_down",
+            "open",
+            null
+        ])
     );
 }
 
@@ -638,4 +665,24 @@ fn parses_refinement_hits_misses_and_bounds() {
         screen_reply::parse_refinement(r#"{"point":{"x":480,"y":34},"text":"Send"}"#, &zoom)
             .is_err()
     );
+}
+
+#[test]
+fn screen_replies_can_scroll_and_click_a_moving_picture_only_at_a_point() {
+    let frame = frame(9, 3, vec![1]);
+    for (action, input) in [
+        ("click_moving", Input::ClickMoving),
+        ("scroll_up", Input::Scroll(Direction::Up)),
+        ("scroll_down", Input::Scroll(Direction::Down)),
+    ] {
+        let mut reply = json!({
+            "point":{"x":8,"y":2}, "text":"Video", "action":action, "type_text":null, "stuck":false
+        });
+        assert_eq!(
+            screen_reply::parse(&reply.to_string(), View::Observed(&frame)).unwrap(),
+            Decision::Propose(Point { x: 8, y: 2 }, "Video".into(), input)
+        );
+        reply["point"] = Value::Null;
+        assert!(screen_reply::parse(&reply.to_string(), View::Observed(&frame)).is_err());
+    }
 }
