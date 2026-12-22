@@ -5,6 +5,7 @@ import {
   countdown,
   endNotice,
   startFailure,
+  stepsNote,
   unconfigured,
 } from "../src/session/sessionState.ts";
 import { composerHint } from "../src/conversation/composerHint.ts";
@@ -22,6 +23,14 @@ await test("the consent line names the agent or says the screen stays on this PC
   );
   assert.match(consent({ name: "Local", local: true }), /stays on this PC/u);
   assert.equal(consent(null), "Lookout shares your screen after you confirm.");
+});
+
+await test("the header notes a session that carries out steps without asking", () => {
+  assert.equal(stepsNote(true), null);
+  assert.deepEqual(stepsNote(false), {
+    label: "Auto",
+    title: "Steps run without asking until the session ends.",
+  });
 });
 
 await test("without a configured model the idle line says how to set one and start is off", () => {

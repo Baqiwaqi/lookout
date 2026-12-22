@@ -466,38 +466,66 @@ async fn no_fresh_screen_pauses_the_task() {
     assert_eq!(events.last(), Some(&Completed));
 }
 
+fn type_line(value: String, view: View<'_>) -> Result<Decision> {
+    if matches!(view, View::Available) {
+        return Ok(Decision::Observe);
+    }
+    Ok(Decision::Propose(
+        Point { x: 2, y: 3 },
+        "Subject".into(),
+        Input::Type(value),
+    ))
+}
+
 #[tokio::test]
-async fn typed_text_must_come_from_the_question_on_later_steps() {
-    let model = Planner::new(|steps, view| {
-        if matches!(view, View::Available) {
-            return Ok(Decision::Observe);
-        }
-        let input = match steps.len() {
-            0 => Input::Click,
-            1 => Input::Type("Amsterdam".into()),
-            _ => Input::Type("Search box".into()),
-        };
-        Ok(Decision::Propose(
-            Point { x: 2, y: 3 },
-            "Search box".into(),
-            input,
-        ))
-    });
-    let mut desk = Desk::new(&[]);
-    let task = run_without_stop(&model, &mut desk, "Click search, type Amsterdam").await;
-    assert_eq!(task.ending, Ending::Failed);
+async fn typed_text_may_be_written_by_the_model_up_to_five_hundred_characters() {
+    let valid: [Plan; 2] = [
+        |_, view| type_line("Lookout test message".into(), view),
+        |_, view| type_line("a".repeat(500), view),
+    ];
+    let mut desk = Desk::new(&[StepOutcome::Declined, StepOutcome::Declined]);
+    for plan in valid {
+        let task = run_without_stop(
+            &Planner::new(plan),
+            &mut desk,
+            "Send a test email to myself",
+        )
+        .await;
+        assert_eq!(task.ending, Ending::Declined);
+    }
+    let typed: Vec<_> = desk
+        .proposals
+        .iter()
+        .map(|proposal| proposal.input.clone())
+        .collect();
     assert_eq!(
-        task.result,
-        "Typing requires one line from the current request"
-    );
-    assert!(describe(&task.steps).contains("Search box"));
-    assert_eq!(
-        task.steps.iter().map(|step| &step.kind).collect::<Vec<_>>(),
+        typed,
         [
-            &StepKind::Input(Input::Click),
-            &StepKind::Input(Input::Type("Amsterdam".into()))
+            Input::Type("Lookout test message".into()),
+            Input::Type("a".repeat(500))
         ]
     );
+}
+
+#[tokio::test]
+async fn typing_more_than_one_line_of_five_hundred_characters_fails_the_task() {
+    let invalid: [Plan; 4] = [
+        |_, view| type_line(String::new(), view),
+        |_, view| type_line("Hello\nworld".into(), view),
+        |_, view| type_line("Hello\u{2028}world".into(), view),
+        |_, view| type_line("a".repeat(501), view),
+    ];
+    for plan in invalid {
+        let mut desk = Desk::new(&[]);
+        let task = run_without_stop(&Planner::new(plan), &mut desk, "Send a test email").await;
+        assert_eq!(task.ending, Ending::Failed);
+        assert_eq!(
+            task.result,
+            "Typing requires one line of at most 500 characters"
+        );
+        assert!(task.steps.is_empty());
+        assert!(desk.proposals.is_empty());
+    }
 }
 
 #[tokio::test]

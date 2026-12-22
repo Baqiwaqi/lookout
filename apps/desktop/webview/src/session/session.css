@@ -61,7 +61,8 @@
   }
 }
 
-.session-status .agent {
+.session-status .agent,
+.session-status .steps-note {
   color: var(--muted);
 }
 

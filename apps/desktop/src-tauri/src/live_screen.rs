@@ -25,6 +25,7 @@ impl<T: Clone> LiveScreen<T> {
         id: u32,
         now: Instant,
         direct: Option<mpsc::Receiver<CodexTurn>>,
+        steps: StepConsent,
     ) -> Option<watch::Receiver<()>> {
         let mut active = self.0.lock().unwrap();
         if active.is_some() {
@@ -33,6 +34,7 @@ impl<T: Clone> LiveScreen<T> {
         let (lifetime, receiver) = watch::channel(());
         *active = Some(Session {
             direct,
+            steps,
             id,
             expires: now + DURATION,
             latest: None,
@@ -40,6 +42,14 @@ impl<T: Clone> LiveScreen<T> {
             lifetime,
         });
         Some(receiver)
+    }
+
+    pub(crate) fn steps(&self) -> StepConsent {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(StepConsent::AskEach, |session| session.steps)
     }
 
     pub(crate) fn update(&self, id: u32, taken: Instant, frame: T) -> bool {
@@ -102,6 +112,12 @@ pub(crate) enum Delivery {
     WithQuestion,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StepConsent {
+    AskEach,
+    AllowAll,
+}
+
 pub(crate) struct Snapshot<T> {
     pub frame: T,
     pub revoked: watch::Receiver<()>,
@@ -110,6 +126,7 @@ pub(crate) struct Snapshot<T> {
 
 struct Session<T> {
     direct: Option<mpsc::Receiver<CodexTurn>>,
+    steps: StepConsent,
     id: u32,
     expires: Instant,
     latest: Option<(Instant, T)>,
@@ -143,8 +160,10 @@ mod tests {
         assert!(live.snapshot(1, now).is_none());
         let (sender, queue) = mpsc::channel(1);
         sender.try_send(CodexTurn::direct()).unwrap();
-        let worker = live.begin(1, now, Some(queue)).unwrap();
-        assert!(live.begin(2, now, None).is_none());
+        let worker = live
+            .begin(1, now, Some(queue), StepConsent::AskEach)
+            .unwrap();
+        assert!(live.begin(2, now, None, StepConsent::AskEach).is_none());
         assert!(live.snapshot(1, now).is_none());
         assert!(live.update(1, now, "first"));
         assert_eq!(live.latest(1, now), Some("first"));
@@ -163,7 +182,7 @@ mod tests {
         assert!(sender.is_closed());
         assert!(first.revoked.has_changed().is_err());
         assert!(live.snapshot(1, now).is_none());
-        live.begin(2, now, None).unwrap();
+        live.begin(2, now, None, StepConsent::AskEach).unwrap();
         assert!(!live.update(1, now, "late"));
         live.stop(Some(1));
         assert!(live.snapshot(2, now).is_none());
@@ -177,7 +196,7 @@ mod tests {
     fn cancelled_input_and_late_captures_never_reach_the_next_question() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        live.begin(1, now, None).unwrap();
+        live.begin(1, now, None, StepConsent::AskEach).unwrap();
         live.update(1, now, "desktop");
         let taken = live.during_input(
             || {
@@ -203,7 +222,7 @@ mod tests {
     fn frames_within_the_settle_delay_after_input_are_never_shared() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        live.begin(1, now, None).unwrap();
+        live.begin(1, now, None, StepConsent::AskEach).unwrap();
         live.update(1, now, "before");
         let sent = live.during_input(
             || {
@@ -230,7 +249,7 @@ mod tests {
     fn stale_frames_and_expired_permissions_are_never_used() {
         let live = LiveScreen::default();
         let now = Instant::now();
-        live.begin(1, now, None).unwrap();
+        live.begin(1, now, None, StepConsent::AskEach).unwrap();
         live.update(1, now, 1);
         assert!(live.snapshot(1, now + MAX_AGE).is_none());
         assert!(live.latest(1, now + MAX_AGE).is_none());
@@ -240,5 +259,19 @@ mod tests {
         assert!(!live.update(1, now + DURATION, 3));
         live.stop(None);
         assert!(live.snapshot(1, now).is_none());
+    }
+
+    #[test]
+    fn the_step_choice_lasts_only_as_long_as_its_session() {
+        let live = LiveScreen::<&str>::default();
+        let now = Instant::now();
+        assert_eq!(live.steps(), StepConsent::AskEach);
+        live.begin(1, now, None, StepConsent::AllowAll).unwrap();
+        assert!(live.begin(2, now, None, StepConsent::AskEach).is_none());
+        assert_eq!(live.steps(), StepConsent::AllowAll);
+        live.stop(Some(1));
+        assert_eq!(live.steps(), StepConsent::AskEach);
+        live.begin(2, now, None, StepConsent::AskEach).unwrap();
+        assert_eq!(live.steps(), StepConsent::AskEach);
     }
 }

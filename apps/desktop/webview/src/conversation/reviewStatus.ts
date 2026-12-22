@@ -13,6 +13,8 @@ export const confirming: ReviewStatus = {
   text: "Waiting for your confirmation in the dialog",
 };
 
+const carryingOut: ReviewStatus = { state: "waiting", text: "Carrying out this step" };
+
 export const expired: ReviewStatus = { state: "failed", text: "Target expired. Ask again." };
 
 const noTarget = "Not available. It needs a visible target on X11.";
@@ -21,6 +23,10 @@ const noApplication = "No installed application has this name.";
 type ReviewState = "waiting" | "done" | "failed";
 
 export type ReviewStatus = { readonly state: ReviewState; readonly text: string };
+
+export function stepWaiting(asks: boolean): ReviewStatus {
+  return asks ? confirming : carryingOut;
+}
 
 export function reviewed(action: InputAction, done: boolean): ReviewStatus {
   return done

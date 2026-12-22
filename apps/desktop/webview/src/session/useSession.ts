@@ -8,7 +8,7 @@ const endFailure: Notice = {
   failed: true,
 };
 
-type Live = { readonly id: number; readonly seconds: number };
+type Live = { readonly id: number; readonly seconds: number; readonly asks: boolean };
 
 function useAgent() {
   const [info, setInfo] = React.useState<Readonly<AgentInfo> | null>(null);
@@ -37,7 +37,7 @@ function useLive() {
   function receive(id: number, status: Readonly<LiveStatus>) {
     if (active.current !== id) return;
     if (status.kind === "ready") {
-      setLive({ id, seconds: status.seconds });
+      setLive({ id, seconds: status.seconds, asks: status.asks });
       setStarting(false);
     } else {
       finish(endNotice(status, requested.current));

@@ -1,8 +1,9 @@
+use crate::live_screen::StepConsent;
 use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
 
 const TITLE: &str = "Start a Lookout session for 30 minutes?";
 const CAPTURE: &str = "Lookout captures your entire desktop about once a second, including other windows and notifications.";
-const CONFIRM: &str = "Every click, typed line, key press and opened application still needs your confirmation. You can end the session at any time.";
+const CHOICE: &str = "Choose whether Lookout asks before each click, typed line, key press and opened application, or carries them out without asking during this session. You can stop a task in the Lookout window and end the session at any time.";
 
 pub(crate) enum Recipient<'a> {
     Codex,
@@ -10,7 +11,10 @@ pub(crate) enum Recipient<'a> {
     Local,
 }
 
-pub(crate) fn start_session(parent: &gtk::ApplicationWindow, recipient: &Recipient) -> bool {
+pub(crate) fn start_session(
+    parent: &gtk::ApplicationWindow,
+    recipient: &Recipient,
+) -> Option<StepConsent> {
     let dialog = MessageDialog::new(
         Some(parent),
         DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
@@ -20,11 +24,20 @@ pub(crate) fn start_session(parent: &gtk::ApplicationWindow, recipient: &Recipie
     );
     dialog.format_secondary_text(Some(&description(recipient)));
     dialog.add_button("Cancel", ResponseType::Cancel);
-    dialog.add_button("Start session", ResponseType::Accept);
+    dialog.add_button("Ask before each step", ResponseType::Accept);
+    dialog.add_button("Allow all steps", ResponseType::Yes);
     dialog.set_default_response(ResponseType::Cancel);
     let response = dialog.run();
     dialog.close();
-    response == ResponseType::Accept
+    choice(response)
+}
+
+fn choice(response: ResponseType) -> Option<StepConsent> {
+    match response {
+        ResponseType::Accept => Some(StepConsent::AskEach),
+        ResponseType::Yes => Some(StepConsent::AllowAll),
+        _ => None,
+    }
 }
 
 fn description(recipient: &Recipient) -> String {
@@ -35,7 +48,7 @@ fn description(recipient: &Recipient) -> String {
         ),
         Recipient::Local => "Your questions and images stay on this PC.".to_owned(),
     };
-    format!("{CAPTURE} {destination}\n\n{CONFIRM}")
+    format!("{CAPTURE} {destination}\n\n{CHOICE}")
 }
 
 #[cfg(test)]
@@ -54,7 +67,21 @@ mod tests {
         assert!(local.contains("stay on this PC"));
         for text in [codex, chat, local] {
             assert!(text.starts_with(CAPTURE));
-            assert!(text.ends_with(CONFIRM));
+            assert!(text.ends_with(CHOICE));
+        }
+    }
+
+    #[test]
+    fn only_the_two_start_buttons_start_a_session() {
+        assert_eq!(choice(ResponseType::Accept), Some(StepConsent::AskEach));
+        assert_eq!(choice(ResponseType::Yes), Some(StepConsent::AllowAll));
+        for response in [
+            ResponseType::Cancel,
+            ResponseType::DeleteEvent,
+            ResponseType::None,
+            ResponseType::Reject,
+        ] {
+            assert_eq!(choice(response), None);
         }
     }
 }

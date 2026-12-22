@@ -2,7 +2,7 @@ use crate::{
     agent::Agent,
     click_ipc::Clicks,
     desktop_overlay,
-    live_screen::{DURATION, Delivery, LiveScreen},
+    live_screen::{DURATION, Delivery, LiveScreen, StepConsent},
     screen_consent::{self, Recipient},
 };
 use gtk::{gdk, prelude::*};
@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiveStatus {
-    Ready { seconds: u32 },
+    Ready { seconds: u32, asks: bool },
     Ended,
     Failed,
 }
@@ -35,13 +35,16 @@ pub fn start_live(window: Window, status: Channel<LiveStatus>) -> Result<bool, &
     }
     let agent = window.state::<Agent>();
     let recipient = recipient(agent.inner()).ok_or("No model is configured.")?;
-    if !screen_consent::start_session(&parent, &recipient) || !parent.is_mapped() {
+    let Some(steps) = screen_consent::start_session(&parent, &recipient) else {
+        return Ok(false);
+    };
+    if !parent.is_mapped() {
         return Ok(false);
     }
     let delivery = delivery(&recipient);
     window.state::<Clicks>().clear();
     desktop_overlay::dismiss();
-    begin_sharing(window, status, delivery)?;
+    begin_sharing(window, status, delivery, steps)?;
     Ok(true)
 }
 
@@ -72,6 +75,7 @@ fn begin_sharing(
     window: Window,
     status: Channel<LiveStatus>,
     delivery: Delivery,
+    steps: StepConsent,
 ) -> Result<(), &'static str> {
     let id = status.id();
     let start = Instant::now();
@@ -79,7 +83,7 @@ fn begin_sharing(
     let direct = delivery == Delivery::WithQuestion;
     let mut stopped = window
         .state::<LiveScreen>()
-        .begin(id, start, direct.then_some(queue))
+        .begin(id, start, direct.then_some(queue), steps)
         .ok_or("A session is already running.")?;
     tauri::async_runtime::spawn(async move {
         let live = window.state::<LiveScreen>();
@@ -87,7 +91,7 @@ fn begin_sharing(
             biased;
             _ = stopped.changed() => LiveStatus::Ended,
             _ = tokio::time::sleep_until((start + DURATION).into()) => LiveStatus::Ended,
-            result = sample_frames(&live, &status, start) => result,
+            result = sample_frames(&live, &status, start, steps) => result,
             _ = prepare_direct_turns(sender), if direct => LiveStatus::Ended,
         };
         live.stop(Some(id));
@@ -100,6 +104,7 @@ async fn sample_frames(
     live: &LiveScreen,
     status: &Channel<LiveStatus>,
     start: Instant,
+    steps: StepConsent,
 ) -> LiveStatus {
     let capture = X11Capture::default();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -116,7 +121,8 @@ async fn sample_frames(
         }
         let seconds = u32::try_from(DURATION.as_secs().saturating_sub(start.elapsed().as_secs()))
             .unwrap_or(0);
-        if status.send(LiveStatus::Ready { seconds }).is_err() {
+        let asks = steps == StepConsent::AskEach;
+        if status.send(LiveStatus::Ready { seconds, asks }).is_err() {
             return LiveStatus::Ended;
         }
     }

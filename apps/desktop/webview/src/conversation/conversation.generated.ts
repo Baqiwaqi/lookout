@@ -6,7 +6,7 @@ export type AskErrorCode = "empty_question" | "busy" | "model_not_configured" | 
 
 export type TaskEnding = "answered" | "stuck" | "declined" | "budget" | "failures" | "live_ended";
 
-export type LiveStatus = { "kind": "ready", seconds: number, } | { "kind": "ended" } | { "kind": "failed" };
+export type LiveStatus = { "kind": "ready", seconds: number, asks: boolean, } | { "kind": "ended" } | { "kind": "failed" };
 
 export type InputAction = "click" | "type" | "enter" | "open";
 

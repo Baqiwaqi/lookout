@@ -219,7 +219,8 @@ async fn cancelling_at_either_model_call_or_capture_preserves_the_session() -> R
 }
 
 #[tokio::test]
-async fn proposals_need_an_observed_target_and_current_literal_text() -> Result<()> {
+async fn typing_proposals_need_an_observed_target_and_may_use_text_not_in_the_request() -> Result<()>
+{
     let source = Screen(AtomicUsize::new(0));
     let input = Script(|view| match view {
         View::Observed(_) => Decision::Propose(
@@ -230,21 +231,15 @@ async fn proposals_need_an_observed_target_and_current_literal_text() -> Result<
         _ => Decision::Observe,
     });
     let mut session = Session::default();
-    let reply = session
-        .ask(&input, Some(&source), "Typ Hé 👋 in het zoekveld", |_| {})
-        .await?;
-    assert!(
-        matches!(reply, Reply::Highlight { input: Some(Input::Type(value)), .. } if value == "Hé 👋")
-    );
-    assert_eq!(source.0.load(Ordering::Relaxed), 1);
-    assert_eq!(session.history()[0].answer, "Zoekveld");
-    assert!(
-        session
-            .ask(&input, Some(&source), "Typ iets anders", |_| {})
-            .await
-            .is_err()
-    );
-    assert_eq!(session.history().len(), 1);
+    for request in ["Typ Hé 👋 in het zoekveld", "Zoek iets leuks"] {
+        let reply = session.ask(&input, Some(&source), request, |_| {}).await?;
+        assert!(
+            matches!(reply, Reply::Highlight { input: Some(Input::Type(value)), .. } if value == "Hé 👋")
+        );
+    }
+    assert_eq!(source.0.load(Ordering::Relaxed), 2);
+    assert_eq!(session.history().len(), 2);
+    assert_eq!(session.history()[1].answer, "Zoekveld");
     Ok(())
 }
 
