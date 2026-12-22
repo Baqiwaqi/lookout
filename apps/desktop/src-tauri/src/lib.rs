@@ -13,6 +13,7 @@ mod screen_consent;
 mod screen_ipc;
 pub mod speech;
 pub mod speech_ipc;
+pub mod window_dock;
 mod x11_click;
 mod x11_keys;
 mod x11_layout;

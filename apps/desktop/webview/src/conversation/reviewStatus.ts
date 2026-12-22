@@ -3,8 +3,10 @@ import type { TaskStep } from "./conversationState";
 
 const doneLabels: Record<InputAction, string> = {
   click: "Clicked once",
+  click_moving: "Clicked once",
   type: "Typed once",
   enter: "Pressed Enter once",
+  scroll: "Scrolled",
   open: "Opened once",
 };
 

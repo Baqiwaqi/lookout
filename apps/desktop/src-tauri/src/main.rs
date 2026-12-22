@@ -6,7 +6,7 @@ use lookout_desktop::{
     live_screen::LiveScreen,
     live_screen_ipc,
     speech::Dictation,
-    speech_ipc,
+    speech_ipc, window_dock,
 };
 use std::ffi::OsString;
 use tauri::{Manager, Window, WindowEvent};
@@ -40,7 +40,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             webview.state::<Clicks>().clear();
         })
         .manage(Agent::configured())
-        .on_window_event(stop_activity_on_window_event)
+        .on_window_event(follow_window_event)
         .invoke_handler(tauri::generate_handler![
             click_ipc::review_input,
             conversation_ipc::agent,
@@ -61,6 +61,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .run(tauri::generate_context!())?;
     Ok(())
+}
+
+fn follow_window_event(window: &Window, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Moved(_)) {
+        window_dock::grow_from_nearest_corner(window);
+    }
+    stop_activity_on_window_event(window, event);
 }
 
 fn stop_activity_on_window_event(window: &Window, event: &WindowEvent) {

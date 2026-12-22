@@ -101,7 +101,8 @@ async fn refine(
     target: Highlighted,
     emit: &mut impl FnMut(TurnEvent),
 ) -> Result<Reply> {
-    let zoom = match (model.refines(), source) {
+    let precise = !matches!(target.input, Some(Input::Scroll(_)));
+    let zoom = match (precise && model.refines(), source) {
         (true, Some(source)) => source.zoom(&target.frame, &target.point).await,
         _ => None,
     };

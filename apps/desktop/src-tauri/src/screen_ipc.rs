@@ -59,7 +59,7 @@ impl DesktopScreen {
             && let (target_point, target_space) = highlight.desktop_target()
             && let Some(point) = layout.input_point(size, target_point, target_space)
         {
-            target = Target::prepare(&layout, capture, point, self.live);
+            target = Target::prepare(&layout, capture, point, self.live, input.as_ref());
             if input.is_none() {
                 let position = layout.logical(point);
                 let check = self.target_check(capture, &highlight.point);

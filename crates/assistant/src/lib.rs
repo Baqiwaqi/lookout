@@ -51,8 +51,16 @@ pub enum Refinement {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     Click,
+    ClickMoving,
     Type(String),
     Enter,
+    Scroll(Direction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
 }
 
 #[derive(Debug, PartialEq)]

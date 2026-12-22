@@ -717,34 +717,30 @@ fn tasks_can_run_on_another_thread() {
     send(&session.run_task(&model, &mut desk, "Send it", pending(), |_| {}));
 }
 
+fn recorded(kind: StepKind, text: &str, outcome: StepOutcome) -> Step {
+    Step {
+        kind,
+        text: text.into(),
+        outcome,
+    }
+}
+
 #[test]
 fn describe_lists_each_step_with_its_checked_result() {
+    let input = |input, text, outcome| recorded(StepKind::Input(input), text, outcome);
+    let typed = Input::Type("Amsterdam".into());
     let steps = [
-        Step {
-            kind: StepKind::Input(Input::Click),
-            text: "Search".into(),
-            outcome: StepOutcome::Executed,
-        },
-        Step {
-            kind: StepKind::Input(Input::Type("Amsterdam".into())),
-            text: "Search".into(),
-            outcome: StepOutcome::Stale,
-        },
-        Step {
-            kind: StepKind::Input(Input::Enter),
-            text: "Search".into(),
-            outcome: StepOutcome::Unverified,
-        },
-        Step {
-            kind: StepKind::Input(Input::Click),
-            text: "Send \"now\"".into(),
-            outcome: StepOutcome::Declined,
-        },
-        Step {
-            kind: StepKind::Open,
-            text: "Chrome".into(),
-            outcome: StepOutcome::Executed,
-        },
+        input(Input::Click, "Search", StepOutcome::Executed),
+        input(typed, "Search", StepOutcome::Stale),
+        input(Input::Enter, "Search", StepOutcome::Unverified),
+        input(Input::Click, "Send \"now\"", StepOutcome::Declined),
+        recorded(StepKind::Open, "Chrome", StepOutcome::Executed),
+        input(
+            Input::Scroll(Direction::Down),
+            "Results",
+            StepOutcome::Executed,
+        ),
+        input(Input::ClickMoving, "Video", StepOutcome::Executed),
     ];
     assert_eq!(
         describe(&steps),
@@ -753,7 +749,9 @@ fn describe_lists_each_step_with_its_checked_result() {
          2. type \"Amsterdam\" into \"Search\": not executed because the target changed or was unavailable\n\
          3. press Enter in \"Search\": sent but not verified\n\
          4. click \"Send \\\"now\\\"\": declined by the user\n\
-         5. open \"Chrome\": executed"
+         5. open \"Chrome\": executed\n\
+         6. scroll down in \"Results\": executed\n\
+         7. click \"Video\": executed"
     );
 }
 

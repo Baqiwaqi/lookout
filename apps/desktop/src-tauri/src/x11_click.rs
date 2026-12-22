@@ -3,6 +3,7 @@ use crate::click_confirmation::{
     ClickConfirmation, ClickExecutor, ClickProposal, ConfirmError, Control, DesktopPoint,
     ProposalId,
 };
+use lookout::{Direction, Input};
 use lookout_observation::ClickPatch;
 use x11rb::{
     connection::Connection,
@@ -16,15 +17,39 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
+const LEFT: u8 = 1;
+const WHEEL_UP: u8 = 4;
+const WHEEL_DOWN: u8 = 5;
+const WHEEL_NOTCHES: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Press {
+    button: u8,
+    times: usize,
+}
+
+impl Press {
+    fn for_input(input: Option<&Input>) -> Self {
+        let (button, times) = match input {
+            Some(Input::Scroll(Direction::Up)) => (WHEEL_UP, WHEEL_NOTCHES),
+            Some(Input::Scroll(Direction::Down)) => (WHEEL_DOWN, WHEEL_NOTCHES),
+            _ => (LEFT, 1),
+        };
+        Self { button, times }
+    }
+}
+
 pub(crate) struct X11Click {
     pub(super) connection: RustConnection,
     index: usize,
     pub(super) root: u32,
-    patch: ClickPatch,
+    patch: Option<ClickPatch>,
+    press: Press,
 }
 
 impl X11Click {
-    pub(crate) fn open(patch: ClickPatch) -> Option<Self> {
+    pub(crate) fn open(patch: ClickPatch, input: Option<&Input>) -> Option<Self> {
+        let moving = matches!(input, Some(Input::ClickMoving | Input::Scroll(_)));
         let (connection, index) = x11rb::connect(None).ok()?;
         connection.xtest_get_version(2, 2).ok()?.reply().ok()?;
         let root = connection.setup().roots.get(index)?.root;
@@ -32,7 +57,8 @@ impl X11Click {
             connection,
             index,
             root,
-            patch,
+            patch: (!moving).then_some(patch),
+            press: Press::for_input(input),
         })
     }
 
@@ -51,12 +77,39 @@ impl X11Click {
                 return None;
             }
             if at.child == 0 {
-                return (window != self.root).then(|| Control {
+                if window == self.root {
+                    return None;
+                }
+                let title = match self.patch {
+                    Some(_) => String::new(),
+                    None => self.title(window)?,
+                };
+                return Some(Control {
                     window_id: window.into(),
-                    control_id: format!("{}:{}", at.dst_x, at.dst_y),
+                    control_id: format!("{}:{}:{title}", at.dst_x, at.dst_y),
                 });
             }
             window = at.child;
+        }
+        None
+    }
+
+    fn title(&self, window: u32) -> Option<String> {
+        let mut window = window;
+        for _ in 0..32 {
+            let name = self
+                .connection
+                .get_property(false, window, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256)
+                .ok()?
+                .reply()
+                .ok()?;
+            if !name.value.is_empty() {
+                return Some(String::from_utf8_lossy(&name.value).into_owned());
+            }
+            if window == self.root {
+                return Some(String::new());
+            }
+            window = self.parent(window)?;
         }
         None
     }
@@ -186,12 +239,12 @@ impl X11Click {
     fn send(&self, point: DesktopPoint) -> Option<()> {
         self.pointer()?;
         self.pointer_free()?;
-        self.left_button_first()?;
+        self.standard_button()?;
         self.warp_pointer(point)?;
         if self.pointer()? != point {
             return None;
         }
-        self.press_and_release_left()
+        self.press_button()
     }
 
     fn pointer_free(&self) -> Option<()> {
@@ -216,9 +269,10 @@ impl X11Click {
         self.connection.ungrab_pointer(0u32).ok()?.check().ok()
     }
 
-    fn left_button_first(&self) -> Option<()> {
+    fn standard_button(&self) -> Option<()> {
         let mapping = self.connection.get_pointer_mapping().ok()?.reply().ok()?;
-        (mapping.map.first() == Some(&1)).then_some(())
+        let index = usize::from(self.press.button).checked_sub(1)?;
+        (mapping.map.get(index) == Some(&self.press.button)).then_some(())
     }
 
     fn warp_pointer(&self, point: DesktopPoint) -> Option<()> {
@@ -238,15 +292,18 @@ impl X11Click {
             .ok()
     }
 
-    fn press_and_release_left(&self) -> Option<()> {
+    fn press_button(&self) -> Option<()> {
         let button = |event| {
             self.connection
-                .xtest_fake_input(event, 1, 0, self.root, 0, 0, 0)
+                .xtest_fake_input(event, self.press.button, 0, self.root, 0, 0, 0)
         };
-        let press = button(BUTTON_PRESS_EVENT).ok()?;
-        let release = button(BUTTON_RELEASE_EVENT).ok()?;
-        press.check().ok()?;
-        release.check().ok()
+        for _ in 0..self.press.times {
+            let press = button(BUTTON_PRESS_EVENT).ok()?;
+            let release = button(BUTTON_RELEASE_EVENT).ok()?;
+            press.check().ok()?;
+            release.check().ok()?;
+        }
+        Some(())
     }
 }
 
@@ -254,7 +311,9 @@ impl ClickExecutor for X11Click {
     type Error = ();
 
     fn control_at(&self, point: DesktopPoint) -> Option<Control> {
-        if !self.patch.unchanged(&self.connection, self.index) {
+        if let Some(patch) = &self.patch
+            && !patch.unchanged(&self.connection, self.index)
+        {
             return None;
         }
         self.identify(point)
@@ -272,6 +331,25 @@ fn plain_click(mask: KeyButMask) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_scroll_steps_turn_the_wheel() {
+        let press = |input: Option<Input>| {
+            let press = Press::for_input(input.as_ref());
+            (press.button, press.times)
+        };
+        assert_eq!(press(None), (1, 1));
+        assert_eq!(press(Some(Input::Click)), (1, 1));
+        assert_eq!(press(Some(Input::ClickMoving)), (1, 1));
+        assert_eq!(
+            press(Some(Input::Scroll(Direction::Up))),
+            (4, WHEEL_NOTCHES)
+        );
+        assert_eq!(
+            press(Some(Input::Scroll(Direction::Down))),
+            (5, WHEEL_NOTCHES)
+        );
+    }
 
     #[test]
     fn rejects_modified_clicks_and_drags() {

@@ -8,6 +8,6 @@ export type TaskEnding = "answered" | "stuck" | "declined" | "budget" | "failure
 
 export type LiveStatus = { "kind": "ready", seconds: number, asks: boolean, } | { "kind": "ended" } | { "kind": "failed" };
 
-export type InputAction = "click" | "type" | "enter" | "open";
+export type InputAction = "click" | "click_moving" | "type" | "enter" | "scroll" | "open";
 
 export type AgentInfo = { name: string | null, local: boolean, };
