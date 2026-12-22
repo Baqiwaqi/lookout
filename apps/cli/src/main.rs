@@ -59,30 +59,93 @@ struct Args {
     output: Option<PathBuf>,
 }
 
-fn display(text: &str) {
-    println!(
-        "{}",
-        text.chars()
-            .filter(|c| !c.is_control() || *c == '\n')
-            .collect::<String>()
-    );
+struct Terminal {
+    interrupts: Signal,
+    interactive: bool,
 }
 
-fn display_reply(reply: Reply, output: Option<&Path>) -> Result<()> {
-    match reply {
-        Reply::Answer(text) => display(&text),
-        Reply::Highlight { frame, point, text } => {
-            display(&text);
-            println!(
-                "({}, {}) in {} × {}",
-                point.x, point.y, frame.width, frame.height
-            );
-            if let Some(path) = output {
-                mark(frame, &point, path)?;
+impl Terminal {
+    async fn run_question(
+        &mut self,
+        turn: impl Future<Output = Result<Reply>>,
+        output: Option<&Path>,
+    ) -> Result<()> {
+        let result = tokio::select! {
+            biased;
+            () = self.wait_for_ctrl_c() => {
+                if self.interactive {
+                    return Ok(());
+                }
+                anyhow::bail!("Cancelled");
             }
+            reply = turn => reply,
+        };
+        match result {
+            Ok(reply) => display_reply(reply, output),
+            Err(error) => self.handle_error(error),
         }
     }
-    Ok(())
+
+    async fn next_line(
+        &mut self,
+        lines: &mut mpsc::Receiver<io::Result<String>>,
+    ) -> Result<Option<String>> {
+        let line = tokio::select! {
+            biased;
+            () = self.wait_for_ctrl_c() => anyhow::bail!("Cancelled"),
+            line = lines.recv() => line,
+        };
+        Ok(line.transpose()?)
+    }
+
+    async fn wait_for_ctrl_c(&mut self) {
+        self.interrupts.recv().await;
+        if io::stderr().is_terminal() {
+            eprintln!();
+        }
+    }
+
+    fn handle_error(&self, error: anyhow::Error) -> Result<()> {
+        if !self.interactive {
+            return Err(error);
+        }
+        eprintln!("Error: {error:#}");
+        Ok(())
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let mut terminal = Terminal {
+        interrupts: signal(SignalKind::interrupt())?,
+        interactive: args.chat && io::stdin().is_terminal(),
+    };
+    let model = Chat::new(
+        &args.base_url,
+        args.model,
+        std::env::var("LOOKOUT_API_KEY").ok(),
+    )?;
+    let mut session = Session::default();
+    let (show_all_progress, interactive) = (args.progress, terminal.interactive);
+    let progress = move |event| {
+        if show_all_progress || (interactive && event == TurnEvent::Cancelled) {
+            show_progress(event);
+        }
+    };
+    if let Some(question) = args.question {
+        let source = if args.screen {
+            Some(Source::Desktop)
+        } else {
+            args.image.map(Source::File)
+        };
+        let turn = session.ask(&model, source.as_ref(), &question, progress);
+        terminal.run_question(turn, args.output.as_deref()).await?;
+    }
+    if !args.chat {
+        return Ok(());
+    }
+    chat(session, &model, &mut terminal, progress).await
 }
 
 fn show_progress(event: TurnEvent) {
@@ -98,6 +161,43 @@ fn show_progress(event: TurnEvent) {
     eprintln!("{message}");
 }
 
+async fn chat(
+    mut session: Session,
+    model: &Chat,
+    terminal: &mut Terminal,
+    progress: impl FnMut(TurnEvent) + Copy,
+) -> Result<()> {
+    if terminal.interactive {
+        eprintln!("Type /help for commands. Questions are text-only by default.");
+    }
+    let mut lines = spawn_stdin_reader();
+    loop {
+        if terminal.interactive {
+            eprint!("You> ");
+        }
+        let Some(line) = terminal.next_line(&mut lines).await? else {
+            break;
+        };
+        match chat_input::parse(&line, terminal.interactive) {
+            Ok(ChatInput::Empty) => continue,
+            Ok(ChatInput::Quit) => break,
+            Ok(ChatInput::Help) => eprintln!("{}", chat_input::HELP),
+            Ok(ChatInput::Clear) => {
+                session = Session::default();
+                if terminal.interactive {
+                    eprintln!("History cleared");
+                }
+            }
+            Ok(ChatInput::Ask { question, source }) => {
+                let turn = session.ask(model, source.as_ref(), question, progress);
+                terminal.run_question(turn, None).await?;
+            }
+            Err(error) => terminal.handle_error(error)?,
+        }
+    }
+    Ok(())
+}
+
 fn spawn_stdin_reader() -> mpsc::Receiver<io::Result<String>> {
     let (sender, receiver) = mpsc::channel(1);
     std::thread::spawn(move || {
@@ -110,105 +210,32 @@ fn spawn_stdin_reader() -> mpsc::Receiver<io::Result<String>> {
     receiver
 }
 
-async fn wait_for_ctrl_c(interrupts: &mut Signal) {
-    interrupts.recv().await;
-    if io::stderr().is_terminal() {
-        eprintln!();
+fn display_reply(reply: Reply, output: Option<&Path>) -> Result<()> {
+    match reply {
+        Reply::Answer(text) | Reply::Stuck(text) => display(&text),
+        Reply::Highlight {
+            frame, point, text, ..
+        } => {
+            display(&text);
+            println!(
+                "({}, {}) in {} × {}",
+                point.x, point.y, frame.width, frame.height
+            );
+            if let Some(path) = output {
+                mark(frame, &point, path)?;
+            }
+        }
     }
-}
-
-fn handle_error(error: anyhow::Error, interactive: bool) -> Result<()> {
-    if !interactive {
-        return Err(error);
-    }
-    eprintln!("Error: {error:#}");
     Ok(())
 }
 
-async fn run_question(
-    turn: impl Future<Output = Result<Reply>>,
-    interrupts: &mut Signal,
-    interactive: bool,
-    output: Option<&Path>,
-) -> Result<()> {
-    let result = tokio::select! {
-        biased;
-        () = wait_for_ctrl_c(interrupts) => {
-            if interactive {
-                return Ok(());
-            }
-            anyhow::bail!("Cancelled");
-        }
-        reply = turn => reply,
-    };
-    match result {
-        Ok(reply) => display_reply(reply, output),
-        Err(error) => handle_error(error, interactive),
-    }
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let args = Args::parse();
-    let mut interrupts = signal(SignalKind::interrupt())?;
-    let interactive = args.chat && io::stdin().is_terminal();
-    let model = Chat::new(
-        &args.base_url,
-        args.model,
-        std::env::var("LOOKOUT_API_KEY").ok(),
-    )?;
-    let mut session = Session::default();
-    let progress = |event| {
-        if args.progress || (interactive && event == TurnEvent::Cancelled) {
-            show_progress(event);
-        }
-    };
-    if let Some(question) = args.question {
-        let source = if args.screen {
-            Some(Source::Desktop)
-        } else {
-            args.image.map(Source::File)
-        };
-        let turn = session.ask(&model, source.as_ref(), &question, progress);
-        run_question(turn, &mut interrupts, interactive, args.output.as_deref()).await?;
-    }
-    if !args.chat {
-        return Ok(());
-    }
-
-    if interactive {
-        eprintln!("Type /help for commands. Questions are text-only by default.");
-    }
-    let mut lines = spawn_stdin_reader();
-    loop {
-        if interactive {
-            eprint!("You> ");
-        }
-        let line = tokio::select! {
-            biased;
-            () = wait_for_ctrl_c(&mut interrupts) => anyhow::bail!("Cancelled"),
-            line = lines.recv() => line,
-        };
-        let Some(line) = line else { break };
-        let line = line?;
-        match chat_input::parse(&line, interactive) {
-            Ok(ChatInput::Empty) => continue,
-            Ok(ChatInput::Quit) => break,
-            Ok(ChatInput::Help) => eprintln!("{}", chat_input::HELP),
-            Ok(ChatInput::Clear) => {
-                session = Session::default();
-                if interactive {
-                    eprintln!("History cleared");
-                }
-            }
-            Ok(ChatInput::Ask { question, source }) => {
-                let turn = session.ask(&model, source.as_ref(), question, progress);
-                run_question(turn, &mut interrupts, interactive, None).await?;
-            }
-            Err(error) => handle_error(error, interactive)?,
-        }
-    }
-    Ok(())
+fn display(text: &str) {
+    println!(
+        "{}",
+        text.chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect::<String>()
+    );
 }
 
 #[cfg(test)]

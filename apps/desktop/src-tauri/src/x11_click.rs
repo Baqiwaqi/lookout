@@ -3,6 +3,7 @@ use crate::click_confirmation::{
     ClickConfirmation, ClickExecutor, ClickProposal, ConfirmError, Control, DesktopPoint,
     ProposalId,
 };
+use lookout::{Direction, Input};
 use lookout_observation::ClickPatch;
 use x11rb::{
     connection::Connection,
@@ -16,15 +17,39 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
+const LEFT: u8 = 1;
+const WHEEL_UP: u8 = 4;
+const WHEEL_DOWN: u8 = 5;
+const WHEEL_NOTCHES: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Press {
+    button: u8,
+    times: usize,
+}
+
+impl Press {
+    fn for_input(input: Option<&Input>) -> Self {
+        let (button, times) = match input {
+            Some(Input::Scroll(Direction::Up)) => (WHEEL_UP, WHEEL_NOTCHES),
+            Some(Input::Scroll(Direction::Down)) => (WHEEL_DOWN, WHEEL_NOTCHES),
+            _ => (LEFT, 1),
+        };
+        Self { button, times }
+    }
+}
+
 pub(crate) struct X11Click {
-    connection: RustConnection,
+    pub(super) connection: RustConnection,
     index: usize,
-    root: u32,
-    patch: ClickPatch,
+    pub(super) root: u32,
+    patch: Option<ClickPatch>,
+    press: Press,
 }
 
 impl X11Click {
-    pub fn open(patch: ClickPatch) -> Option<Self> {
+    pub(crate) fn open(patch: ClickPatch, input: Option<&Input>) -> Option<Self> {
+        let moving = matches!(input, Some(Input::ClickMoving | Input::Scroll(_)));
         let (connection, index) = x11rb::connect(None).ok()?;
         connection.xtest_get_version(2, 2).ok()?.reply().ok()?;
         let root = connection.setup().roots.get(index)?.root;
@@ -32,11 +57,12 @@ impl X11Click {
             connection,
             index,
             root,
-            patch,
+            patch: (!moving).then_some(patch),
+            press: Press::for_input(input),
         })
     }
 
-    pub fn identify(&self, point: DesktopPoint) -> Option<Control> {
+    pub(crate) fn identify(&self, point: DesktopPoint) -> Option<Control> {
         let x = point.x.try_into().ok()?;
         let y = point.y.try_into().ok()?;
         let mut window = self.root;
@@ -51,9 +77,16 @@ impl X11Click {
                 return None;
             }
             if at.child == 0 {
-                return (window != self.root).then(|| Control {
+                if window == self.root {
+                    return None;
+                }
+                let title = match self.patch {
+                    Some(_) => String::new(),
+                    None => self.title(window)?,
+                };
+                return Some(Control {
                     window_id: window.into(),
-                    control_id: format!("{}:{}", at.dst_x, at.dst_y),
+                    control_id: format!("{}:{}:{title}", at.dst_x, at.dst_y),
                 });
             }
             window = at.child;
@@ -61,9 +94,29 @@ impl X11Click {
         None
     }
 
-    pub fn owner(&self, control: &Control, scale: i32) -> Option<Owner> {
-        let connection = &self.connection;
-        let atom = connection
+    fn title(&self, window: u32) -> Option<String> {
+        let mut window = window;
+        for _ in 0..32 {
+            let name = self
+                .connection
+                .get_property(false, window, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256)
+                .ok()?
+                .reply()
+                .ok()?;
+            if !name.value.is_empty() {
+                return Some(String::from_utf8_lossy(&name.value).into_owned());
+            }
+            if window == self.root {
+                return Some(String::new());
+            }
+            window = self.parent(window)?;
+        }
+        None
+    }
+
+    pub(crate) fn owner(&self, control: &Control, scale: i32) -> Option<Owner> {
+        let atom = self
+            .connection
             .intern_atom(true, b"_NET_WM_PID")
             .ok()?
             .reply()
@@ -73,68 +126,27 @@ impl X11Click {
         let mut client = None;
         for _ in 0..32 {
             if client.is_none() {
-                let property = connection
-                    .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
-                    .ok()?
-                    .reply()
-                    .ok()?;
-                if let Some(pid) = property.value32().and_then(|mut values| values.next()) {
-                    if pid == 0 || pid == std::process::id() {
-                        return None;
-                    }
-                    client = Some((pid, window));
-                }
+                client = self.window_pid(window, atom)?.map(|pid| (pid, window));
             }
-            let parent = connection.query_tree(window).ok()?.reply().ok()?.parent;
+            let parent = self.parent(window)?;
             if parent == self.root {
-                let (pid, id) = client?;
-                let client = self.bounds(id, scale)?;
-                let frame = if id == window {
-                    client
-                } else {
-                    self.bounds(window, scale)?
-                };
-                return Some(Owner { pid, client, frame });
+                return self.owner_bounds(client?, window, scale);
             }
             window = parent;
         }
         None
     }
 
-    fn bounds(&self, window: u32, scale: i32) -> Option<Bounds> {
-        let origin = self
-            .connection
-            .translate_coordinates(window, self.root, 0, 0)
-            .ok()?
-            .reply()
-            .ok()?;
-        let size = self.connection.get_geometry(window).ok()?.reply().ok()?;
-        let logical = |n: i32| (scale > 0 && n % scale == 0).then(|| n / scale);
-        Some((
-            logical(origin.dst_x.into())?,
-            logical(origin.dst_y.into())?,
-            logical(size.width.into())?,
-            logical(size.height.into())?,
-        ))
-    }
-
-    pub fn execute(
-        mut self,
+    pub(crate) fn execute(
+        &mut self,
         approval: &mut ClickConfirmation,
         id: ProposalId,
     ) -> Result<(), ConfirmError<()>> {
-        self.connection
-            .grab_server()
-            .ok()
-            .and_then(|cookie| cookie.check().ok())
-            .ok_or(ConfirmError::ExecutionFailed(()))?;
-        let result = approval.confirm(id, &mut self);
-        let _ = self.connection.ungrab_server();
-        let _ = self.connection.flush();
-        result
+        self.while_server_grabbed(|click| approval.confirm(id, click))
+            .ok_or(ConfirmError::ExecutionFailed(()))?
     }
 
-    fn pointer(&self) -> Option<DesktopPoint> {
+    pub(super) fn pointer(&self) -> Option<DesktopPoint> {
         let state = self
             .connection
             .query_pointer(self.root)
@@ -150,8 +162,92 @@ impl X11Click {
         })
     }
 
+    pub(super) fn parent(&self, window: u32) -> Option<u32> {
+        Some(
+            self.connection
+                .query_tree(window)
+                .ok()?
+                .reply()
+                .ok()?
+                .parent,
+        )
+    }
+
+    pub(super) fn while_server_grabbed<T>(
+        &mut self,
+        action: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        self.connection
+            .grab_server()
+            .ok()
+            .and_then(|cookie| cookie.check().ok())?;
+        let result = action(self);
+        let _ = self.connection.ungrab_server();
+        let _ = self.connection.flush();
+        Some(result)
+    }
+
+    fn window_pid(&self, window: u32, atom: u32) -> Option<Option<u32>> {
+        let property = self
+            .connection
+            .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        match property.value32().and_then(|mut values| values.next()) {
+            Some(pid) if pid == 0 || pid == std::process::id() => None,
+            pid => Some(pid),
+        }
+    }
+
+    fn owner_bounds(
+        &self,
+        (pid, client_window): (u32, u32),
+        frame_window: u32,
+        scale: i32,
+    ) -> Option<Owner> {
+        let client = self.bounds(client_window)?;
+        let frame = if client_window == frame_window {
+            client
+        } else {
+            self.bounds(frame_window)?
+        };
+        (scale > 0).then_some(Owner {
+            pid,
+            client,
+            frame,
+            scale,
+        })
+    }
+
+    fn bounds(&self, window: u32) -> Option<Bounds> {
+        let origin = self
+            .connection
+            .translate_coordinates(window, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let size = self.connection.get_geometry(window).ok()?.reply().ok()?;
+        Some((
+            origin.dst_x.into(),
+            origin.dst_y.into(),
+            size.width.into(),
+            size.height.into(),
+        ))
+    }
+
     fn send(&self, point: DesktopPoint) -> Option<()> {
         self.pointer()?;
+        self.pointer_free()?;
+        self.standard_button()?;
+        self.warp_pointer(point)?;
+        if self.pointer()? != point {
+            return None;
+        }
+        self.press_button()
+    }
+
+    fn pointer_free(&self) -> Option<()> {
         let grab = self
             .connection
             .grab_pointer(
@@ -170,19 +266,16 @@ impl X11Click {
         if grab.status != GrabStatus::SUCCESS {
             return None;
         }
-        self.connection.ungrab_pointer(0u32).ok()?.check().ok()?;
-        if self
-            .connection
-            .get_pointer_mapping()
-            .ok()?
-            .reply()
-            .ok()?
-            .map
-            .first()
-            != Some(&1)
-        {
-            return None;
-        }
+        self.connection.ungrab_pointer(0u32).ok()?.check().ok()
+    }
+
+    fn standard_button(&self) -> Option<()> {
+        let mapping = self.connection.get_pointer_mapping().ok()?.reply().ok()?;
+        let index = usize::from(self.press.button).checked_sub(1)?;
+        (mapping.map.get(index) == Some(&self.press.button)).then_some(())
+    }
+
+    fn warp_pointer(&self, point: DesktopPoint) -> Option<()> {
         self.connection
             .warp_pointer(
                 0u32,
@@ -196,30 +289,31 @@ impl X11Click {
             )
             .ok()?
             .check()
-            .ok()?;
-        if self.pointer()? != point {
-            return None;
-        }
+            .ok()
+    }
+
+    fn press_button(&self) -> Option<()> {
         let button = |event| {
             self.connection
-                .xtest_fake_input(event, 1, 0, self.root, 0, 0, 0)
+                .xtest_fake_input(event, self.press.button, 0, self.root, 0, 0, 0)
         };
-        let press = button(BUTTON_PRESS_EVENT).ok()?;
-        let release = button(BUTTON_RELEASE_EVENT).ok()?;
-        press.check().ok()?;
-        release.check().ok()
+        for _ in 0..self.press.times {
+            let press = button(BUTTON_PRESS_EVENT).ok()?;
+            let release = button(BUTTON_RELEASE_EVENT).ok()?;
+            press.check().ok()?;
+            release.check().ok()?;
+        }
+        Some(())
     }
-}
-
-fn plain_click(mask: KeyButMask) -> bool {
-    u16::from(mask) & !u16::from(KeyButMask::LOCK | KeyButMask::MOD2) == 0
 }
 
 impl ClickExecutor for X11Click {
     type Error = ();
 
     fn control_at(&self, point: DesktopPoint) -> Option<Control> {
-        if !self.patch.unchanged(&self.connection, self.index) {
+        if let Some(patch) = &self.patch
+            && !patch.unchanged(&self.connection, self.index)
+        {
             return None;
         }
         self.identify(point)
@@ -230,9 +324,33 @@ impl ClickExecutor for X11Click {
     }
 }
 
+fn plain_click(mask: KeyButMask) -> bool {
+    u16::from(mask) & !u16::from(KeyButMask::LOCK | KeyButMask::MOD2) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_scroll_steps_turn_the_wheel() {
+        let press = |input: Option<Input>| {
+            let press = Press::for_input(input.as_ref());
+            (press.button, press.times)
+        };
+        assert_eq!(press(None), (1, 1));
+        assert_eq!(press(Some(Input::Click)), (1, 1));
+        assert_eq!(press(Some(Input::ClickMoving)), (1, 1));
+        assert_eq!(
+            press(Some(Input::Scroll(Direction::Up))),
+            (4, WHEEL_NOTCHES)
+        );
+        assert_eq!(
+            press(Some(Input::Scroll(Direction::Down))),
+            (5, WHEEL_NOTCHES)
+        );
+    }
+
     #[test]
     fn rejects_modified_clicks_and_drags() {
         assert!(plain_click(KeyButMask::default()));

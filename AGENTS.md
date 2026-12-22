@@ -11,4 +11,4 @@ Review the dependency direction before editing the [allowlist](tools/architectur
 
 Test with fake adapters, generated images and a loopback server. Run the relevant [checks](README.md#checks) before submitting changes.
 
-Keep README edits brief and limit them to changes in setup or usage.
+Leave README files unchanged unless the owner asks for an edit.

@@ -15,8 +15,12 @@ default-members = ["apps/cli", "crates/*", "tools/*"]
 version = "0.1.0"
 edition = "2024"
 
+[workspace.lints.rust]
+unreachable_pub = "deny"
+
 [workspace.lints.clippy]
 as_conversions = "deny"
+too_many_lines = "deny"
 
 [workspace.dependencies]
 lookout-assistant = { path = "crates/assistant" }

@@ -1,5 +1,39 @@
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
-use std::{fs, io, path::Path};
+use std::{ffi::OsStr, fs, io, path::Path};
+
+fn lint_directory(root: &Path, directory: &Path, violations: &mut Vec<String>) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            if !is_skipped_directory(&entry.file_name()) {
+                lint_directory(root, &path, violations)?;
+            }
+        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+            lint_file(root, &path, violations)?;
+        }
+    }
+    Ok(())
+}
+
+fn is_skipped_directory(name: &OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(".git" | "target" | "node_modules" | "dist")
+    )
+}
+
+fn lint_file(root: &Path, path: &Path, violations: &mut Vec<String>) -> io::Result<()> {
+    let source = fs::read_to_string(path)?;
+    let file = path.strip_prefix(root).unwrap().display();
+    for (line, column) in comment_locations(&source) {
+        violations.push(format!(
+            "{file}:{line}:{column}: error[no-comments]: Remove the comment and express the intent in code."
+        ));
+    }
+    Ok(())
+}
 
 fn comment_locations(source: &str) -> Vec<(usize, usize)> {
     let mut locations = Vec::new();
@@ -22,31 +56,6 @@ fn comment_locations(source: &str) -> Vec<(usize, usize)> {
         offset = end;
     }
     locations
-}
-
-fn lint_directory(root: &Path, directory: &Path, violations: &mut Vec<String>) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let path = entry.path();
-        if kind.is_dir() {
-            if !matches!(
-                entry.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | "dist")
-            ) {
-                lint_directory(root, &path, violations)?;
-            }
-        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
-            let source = fs::read_to_string(&path)?;
-            let file = path.strip_prefix(root).unwrap().display();
-            for (line, column) in comment_locations(&source) {
-                violations.push(format!(
-                    "{file}:{line}:{column}: error[no-comments]: Remove the comment and express the intent in code."
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[test]

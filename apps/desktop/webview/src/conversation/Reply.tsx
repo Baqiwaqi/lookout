@@ -1,88 +1,52 @@
 import * as React from "react";
-import type { Answer } from "./Conversation";
-import type { InputAction } from "./conversation.generated";
-import { reviewInput } from "./conversation.ipc";
+import { endingText, pointsAt, type Answer } from "./conversationState";
+import { Marker } from "./Marker";
+import { PointActions } from "./PointActions";
+import { TaskSteps } from "./TaskSteps";
+import type { Review } from "./useReview";
 
-function InputActions({ id }: { readonly id: string }) {
-  const [message, setMessage] = React.useState("");
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setMessage((current) => current || "Target expired");
-    }, 30_000);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, []);
-  function review(action: InputAction) {
-    setMessage("Confirm in dialog…");
-    reviewInput(id, action)
-      .then((done) => {
-        const success = action === "click" ? "Clicked once" : "Typed once";
-        setMessage(done ? success : "Cancelled");
-      })
-      .catch((error: unknown) => {
-        setMessage(typeof error === "string" ? error : "Action unavailable. Ask again.");
-      });
-  }
-  if (message) return <output className="input-result">{message}</output>;
+function Result({
+  answer,
+  review,
+  dismiss,
+}: {
+  readonly answer: Answer;
+  readonly review: Review;
+  readonly dismiss: () => void;
+}) {
+  if (answer.ending === null || answer.marker === null) return null;
   return (
-    <>
-      <button
-        type="button"
-        className="review-input"
-        title="Review a single left click"
-        onClick={() => {
-          review("click");
-        }}
-      >
-        Click…
-      </button>
-      <button
-        type="button"
-        className="review-input"
-        title="Enter text for the marked field"
-        onClick={() => {
-          review("type");
-        }}
-      >
-        Type…
-      </button>
-    </>
+    <div className="result-preview">
+      <Marker image={answer.marker} />
+      <div>
+        {pointsAt(answer) && <PointActions id={answer.clickId} review={review} />}
+        <button type="button" className="quiet" onClick={dismiss}>
+          Hide preview
+        </button>
+      </div>
+    </div>
   );
 }
 
 export function Reply({
   answer,
+  review,
   dismiss,
-  local,
 }: {
-  readonly local: boolean;
   readonly answer: Answer;
+  readonly review: Review;
   readonly dismiss: () => void;
 }) {
+  const ending = endingText(answer);
   return (
-    <output className="answer">
-      {answer.marker !== null && (
-        <button type="button" className="dismiss" onClick={dismiss}>
-          Hide preview
-        </button>
-      )}
-      {answer.marker !== null && answer.clickId !== null && (
-        <InputActions key={answer.clickId} id={answer.clickId} />
-      )}
-      <span>
-        {local ? "On this PC" : answer.usedScreen ? "Screen shared" : "Text only"} ·{" "}
-        {answer.question}
-      </span>
-      {answer.marker !== null && (
-        <img
-          className="marker"
-          src={`data:image/png;base64,${answer.marker}`}
-          alt="The red ring marks the suggested location on the shared screenshot."
-          draggable={false}
-        />
-      )}
-      {answer.text}
+    <output className="reply" aria-live="polite">
+      <div>
+        <h2>{answer.question}</h2>
+        {answer.steps.length > 0 && <TaskSteps answer={answer} review={review} />}
+        {ending && <p className="ending">{ending}</p>}
+        {answer.text && <p className="text">{answer.text}</p>}
+        <Result answer={answer} review={review} dismiss={dismiss} />
+      </div>
     </output>
   );
 }

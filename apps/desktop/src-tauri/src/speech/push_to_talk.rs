@@ -1,8 +1,8 @@
 use super::{Language, RECORDING_LIMIT, SAMPLE_RATE, max_audio_bytes};
 use std::{env, path::Path, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    io::{AsyncReadExt, AsyncWriteExt, Take},
+    process::{ChildStdout, Command},
     sync::watch,
     time::timeout,
 };
@@ -12,7 +12,7 @@ const TOO_SHORT: &str = "Hold a little longer to speak.";
 const MICROPHONE_ERROR: &str = "Check your microphone and parec.";
 const TRANSCRIPTION_ERROR: &str = "Could not transcribe. Check the selected speech model.";
 
-pub async fn dictate(
+pub(crate) async fn dictate(
     model: &Path,
     language: Language,
     mut released: watch::Receiver<bool>,
@@ -60,13 +60,26 @@ async fn record(
         .take()
         .ok_or(MICROPHONE_ERROR)?
         .take(max_audio_bytes());
+    let mut samples = read_until_released(&mut source, released).await?;
+    child.kill().await.map_err(|_| MICROPHONE_ERROR)?;
+    samples.truncate(samples.len() / 2 * 2);
+    if samples.is_empty() {
+        return Err(TOO_SHORT);
+    }
+    Ok(samples)
+}
+
+async fn read_until_released(
+    source: &mut Take<ChildStdout>,
+    released: &mut watch::Receiver<bool>,
+) -> Result<Vec<u8>, &'static str> {
     let mut samples = Vec::new();
     loop {
         tokio::select! {
             biased;
             result = released.changed() => {
                 result.map_err(|_| "Dictation cancelled.")?;
-                break;
+                return Ok(samples);
             }
             read = source.read_buf(&mut samples) => {
                 if read.map_err(|_| MICROPHONE_ERROR)? == 0 {
@@ -78,12 +91,6 @@ async fn record(
             }
         }
     }
-    child.kill().await.map_err(|_| MICROPHONE_ERROR)?;
-    samples.truncate(samples.len() / 2 * 2);
-    if samples.is_empty() {
-        return Err(TOO_SHORT);
-    }
-    Ok(samples)
 }
 
 async fn transcribe(mut worker: Command, samples: Vec<u8>) -> Result<String, &'static str> {

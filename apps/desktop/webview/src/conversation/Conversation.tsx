@@ -1,237 +1,40 @@
 import * as React from "react";
-import { Microphone, usePushToTalk } from "../voice/PushToTalk";
-import { ask } from "./conversation.ipc";
-import type { AskErrorCode } from "./conversation.generated";
-
-const errors: Record<AskErrorCode, string> = {
-  empty_question: "Enter a question.",
-  busy: "Wait for the current answer.",
-  model_not_configured: "Set LOOKOUT_AGENT=codex or LOOKOUT_MODEL.",
-  codex_failed: "Check Codex and run codex login if needed.",
-  local_failed: "Local vision failed. Try the exact label or check the local model.",
-  live_unavailable: "Live screen is unavailable. Try sharing again.",
-  capture_failed: "Capture failed. Check gnome-screenshot.",
-  request_failed: "Lookout could not get a valid reply.",
-};
-
-export type Answer = {
-  readonly question: string;
-  readonly text: string;
-  readonly usedScreen: boolean;
-  readonly marker: string | null;
-  readonly clickId: string | null;
-};
+import { Composer } from "./Composer";
+import type { Answer } from "./conversationState";
+import { Reply } from "./Reply";
+import { useConversation } from "./useConversation";
+import "./conversation.css";
 
 type Props = {
+  readonly session: number;
+  readonly asks: boolean;
   readonly local: boolean;
-  readonly pending: boolean;
-  readonly setPending: (pending: boolean) => void;
-  readonly direct: boolean;
-  readonly liveId: number | null;
-  readonly liveError: string;
+  readonly canDictate: boolean;
+  readonly notice: string;
   readonly expanded: boolean;
-  readonly onDelta: (delta: string | null) => void;
-  readonly dismiss: () => void;
-  readonly onAnswer: (answer: Answer) => void;
+  readonly showReply: boolean;
+  readonly fit: (height: number) => void;
 };
 
-function useDraft(pending: boolean) {
-  const question = React.useRef<HTMLTextAreaElement>(null);
-  const [draft, setDraft] = React.useState("");
-  const [error, setError] = React.useState("");
-  const append = React.useCallback((text: string) => {
-    setDraft((current) => current + (/\S$/u.test(current) ? " " : "") + text);
-    setError("");
-    question.current?.focus();
-  }, []);
-  const voice = usePushToTalk(append, pending);
-
-  function edit() {
-    voice.clearError();
-    setError("");
-    setDraft(question.current?.value ?? "");
-  }
-
-  return { question, draft, setDraft, voice, edit, error: voice.error || error, setError };
+function compactHeight(answer: Answer | null) {
+  if (answer === null) return 132;
+  return answer.ending === null || answer.marker === null ? 260 : 348;
 }
 
-function useQuestion({ onAnswer, onDelta, liveId, local, pending, setPending }: Props) {
-  const active = React.useRef<ReturnType<typeof ask> | null>(null);
-  const field = useDraft(pending);
-  const { draft, voice, setDraft, setError } = field;
-  const disabled = !draft.trim() || voice.status !== "idle" || pending;
+export function Conversation({ session, asks, fit, showReply, expanded, ...composer }: Props) {
+  const conversation = useConversation(session, asks);
+  const { answer } = conversation;
+  const height = compactHeight(answer);
+  React.useEffect(() => {
+    fit(height);
+  }, [fit, height]);
 
-  function send(screen: boolean) {
-    if (disabled || active.current) return;
-    setError("");
-    voice.clearError();
-    setPending(true);
-    const stop = ask({ question: draft }, screen, local, liveId, (result) => {
-      if (active.current !== stop) return;
-      if (result.kind === "delta") {
-        onDelta(result.text);
-        return;
-      }
-      onDelta(null);
-      active.current = null;
-      setPending(false);
-      if (result.kind === "error") setError(errors[result.code]);
-      if (result.kind === "answer") {
-        setDraft("");
-        onAnswer({
-          question: draft,
-          text: result.text,
-          usedScreen: result.used_screen,
-          marker: result.marker,
-          clickId: result.click_id,
-        });
-      }
-    });
-    active.current = stop;
-  }
-
-  function cancel() {
-    active.current?.().catch(() => {
-      setError("Could not stop the request.");
-    });
-  }
-
-  return { ...field, local, pending, disabled, send, cancel };
-}
-
-type Question = Readonly<
-  Pick<ReturnType<typeof useQuestion>, "local" | "pending" | "disabled" | "send" | "cancel">
-> & { readonly voice: Readonly<ReturnType<typeof usePushToTalk>> };
-
-function StopButton({ cancel }: { readonly cancel: () => void }) {
-  return (
-    <button type="button" className="send" aria-label="Stop" title="Stop" onClick={cancel}>
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-      </svg>
-    </button>
-  );
-}
-
-function Controls({ turn, live }: { readonly turn: Question; readonly live: boolean }) {
-  if (turn.pending) return <StopButton cancel={turn.cancel} />;
   return (
     <>
-      {!turn.local && (
-        <button
-          type="button"
-          disabled={turn.disabled}
-          aria-label={live ? "Send text only" : "Ask with screen"}
-          title={live ? "Send text only · Ctrl+Enter" : "Ask with screen · Confirm before sharing"}
-          onClick={() => {
-            turn.send(!live);
-          }}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            {live ? (
-              <path d="M5 8h14M5 12h10M5 16h7" />
-            ) : (
-              <>
-                <rect x="2" y="4" width="20" height="14" rx="2" />
-                <path d="M12 18v3m-4 0h8" />
-              </>
-            )}
-          </svg>
-        </button>
+      {showReply && answer && (
+        <Reply answer={answer} review={conversation.review} dismiss={conversation.dismiss} />
       )}
-      <Microphone voice={turn.voice} />
-      <button
-        className="send"
-        type="button"
-        disabled={turn.disabled}
-        aria-label={turn.local ? "Find locally" : "Send"}
-        title={turn.local ? "Find locally" : live ? "Ask with Live screen" : "Send text only"}
-        onClick={() => {
-          turn.send(live);
-        }}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 20V4m-7 7 7-7 7 7" />
-        </svg>
-      </button>
+      <Composer conversation={conversation} rows={expanded ? 3 : 1} {...composer} />
     </>
-  );
-}
-
-type Key = Readonly<
-  Pick<React.KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "repeat" | "preventDefault">
-> & {
-  readonly nativeEvent: Readonly<Pick<KeyboardEvent, "isComposing">>;
-};
-
-function useEscape(action: () => void) {
-  const escapeAction = React.useEffectEvent(action);
-  React.useEffect(() => {
-    function escape(event: Readonly<Pick<KeyboardEvent, "key">>) {
-      if (event.key !== "Escape") return;
-      escapeAction();
-    }
-    window.addEventListener("keydown", escape);
-    return () => {
-      window.removeEventListener("keydown", escape);
-    };
-  }, []);
-}
-
-function screenHint(props: Props) {
-  if (props.local)
-    return props.liveId === null
-      ? "Enter to confirm a local screenshot"
-      : "Enter to find on this PC";
-  if (props.liveId === null) return "";
-  return props.direct
-    ? "Enter sends screen · Ctrl+Enter text only"
-    : "Enter with screen · Ctrl+Enter text only";
-}
-
-export function Conversation(props: Props) {
-  const turn = useQuestion(props);
-  const { question, pending } = turn;
-  const error = turn.error || props.liveError;
-  const live = props.liveId !== null;
-  useEscape(pending ? turn.cancel : props.dismiss);
-  React.useLayoutEffect(() => {
-    if (!pending) question.current?.focus();
-  }, [pending, question]);
-  React.useLayoutEffect(() => {
-    if (live) question.current?.focus();
-  }, [live, question]);
-
-  function keyDown(event: Key) {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      if (props.local && event.ctrlKey) return;
-      if (!event.repeat) turn.send(live && !event.ctrlKey);
-    }
-  }
-
-  return (
-    <div className="composer">
-      <div className="draft">
-        {error && <p role="alert">{error}</p>}
-        <output>
-          {pending && (props.local ? "Finding locally… Esc to stop" : "Asking… Esc to stop")}
-          {!pending && !error && turn.voice.status === "idle" && screenHint(props)}
-          {turn.voice.status === "listening" && "Listening… Release to transcribe · Esc to cancel"}
-          {turn.voice.status === "transcribing" && "Transcribing… Esc to cancel"}
-        </output>
-        <textarea
-          ref={question}
-          aria-label="Question"
-          placeholder={props.local ? "Find a button or label…" : "Ask Lookout…"}
-          rows={props.expanded ? 3 : 1}
-          value={turn.draft}
-          readOnly={pending}
-          onChange={turn.edit}
-          onKeyDown={keyDown}
-        />
-      </div>
-      <Controls turn={turn} live={live} />
-    </div>
   );
 }

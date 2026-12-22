@@ -1,6 +1,8 @@
 # Lookout
 
-Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. On X11, check the red ring and confirm **Click…** or **Type…** within 30 seconds. Typing inserts one line in an accessible text field without pressing Enter.
+Lookout answers questions about your Linux desktop. [Run the desktop app](apps/desktop/README.md#run-the-window) or use the terminal. You can share a screenshot to find a button or explain an error. On X11, choose **Click…** or **Type…** beside a preview.
+
+With screen sharing, ask "Click Search" or "Type Amsterdam in the search field, then press Enter." Check the red ring and confirm each step within 30 seconds. Typing inserts one line in an accessible field, and Enter is a separate step.
 
 ## Ask a question
 
@@ -66,13 +68,15 @@ History excludes images and coordinates. A reply or highlight label may contain 
 | [apps/desktop/src-tauri](apps/desktop/README.md#run-the-window) | Opens the Linux desktop window and embeds the webview. |
 | [evaluations/runner](evaluations/runner/src/main.rs) | Runs [scenarios](evaluations/scenarios) through the assistant and [scores replies](evaluations/runner/src/report.rs). |
 
-The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies. The [architecture decision](docs/adr/0001-independent-assistant.md) explains why both adapters depend on the assistant.
+The [workspace test](tools/architecture/dependencies.rs) checks direct dependencies.
 
 ## Extend the assistant
 
 Call `ask` once or use `Session::ask` for a conversation. The host supplies a capture source for each turn or passes `None` to disable observation.
 
 Each turn allows at most two model calls and one observation. Both calls receive the same history. Only `View::Observed` carries a frame.
+
+`Session::run_task` repeats turns for one request. A `Screen` port confirms and runs each proposed step, reports the checked result and supplies a fresh capture, which the next turn reads before asking the model. A task ends when the model answers or reports it is stuck, after 25 steps, after three failed steps in a row, when the user declines a step, when no capture is available, or when it is stopped. History receives one exchange per task.
 
 The callback receives `Started`, `AskingModel` before each request and `Capturing` before capture. The last event is `Completed`, `Failed` or `Cancelled`. Drop the pending future to cancel. Events carry no conversation content.
 
@@ -94,7 +98,7 @@ A turn passes when both the reply and the decision to request an image match exp
 
 The report counts point hits, matching answers, correct observation decisions and valid replies separately. A point on Delete when asked for Search is a valid reply that misses its target. Turn latency includes model calls and any requested image processing.
 
-To add a case, copy [find-search](evaluations/scenarios/find-search) into a new directory under `evaluations/scenarios`. Give each turn a PNG filename and set `expect_observation`. Use `expect.point` for a target rectangle in scaled pixels, measured from the top left. Use `expect.answer` for an exact text match after trimming surrounding whitespace.
+To add a case, copy [find-search](evaluations/scenarios/find-search) into a new directory under `evaluations/scenarios`. Give each turn a PNG filename and set `expect_observation`. Use `expect.point` for a target rectangle in scaled pixels, measured from the top left. Use `expect.answer` for an exact text match after trimming surrounding whitespace. A scenario with `task` instead of `turns` lists one image and one expected action per step, ending with `done` or `stuck`.
 
 ## Checks
 

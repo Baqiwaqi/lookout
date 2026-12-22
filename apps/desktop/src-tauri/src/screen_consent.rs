@@ -1,85 +1,87 @@
-use crate::live_screen::Delivery;
+use crate::live_screen::StepConsent;
 use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
 
-pub(crate) fn local(parent: &gtk::ApplicationWindow, live: bool) -> bool {
-    let (title, action) = if live {
-        ("Use Live screen locally for 10 minutes?", "Start locally")
-    } else {
-        ("Find this target on your desktop?", "Find locally")
-    };
-    let scope = if live {
-        "Lookout captures your entire desktop about once a second. Enter searches the latest image."
-    } else {
-        "Lookout captures your entire desktop once, including other windows and notifications."
-    };
-    let dialog = prompt(
-        parent,
-        title,
-        &format!("{scope} Your question and screenshot stay on this PC."),
-    );
-    dialog.add_button(action, ResponseType::Accept);
-    response(dialog) == ResponseType::Accept
+const TITLE: &str = "Start a Lookout session for 30 minutes?";
+const CAPTURE: &str = "Lookout captures your entire desktop about once a second, including other windows and notifications.";
+const CHOICE: &str = "Choose whether Lookout asks before each click, scroll, typed line, key press and opened application, or carries them out without asking during this session. You can stop a task in the Lookout window and end the session at any time.";
+
+pub(crate) enum Recipient<'a> {
+    Codex,
+    Chat { server: &'a str },
+    Local,
 }
 
-pub(crate) fn confirm(parent: &gtk::ApplicationWindow, server: &str) -> bool {
-    let dialog = prompt(
-        parent,
-        "Share your entire desktop for this question?",
-        &format!(
-            "If the model requests it, Lookout will send one screenshot to {server}. It may include other windows and notifications."
-        ),
-    );
-    dialog.add_button("Share once", ResponseType::Accept);
-    response(dialog) == ResponseType::Accept
-}
-
-pub(crate) fn confirm_live(
+pub(crate) fn start_session(
     parent: &gtk::ApplicationWindow,
-    server: &str,
-    codex: bool,
-) -> Option<Delivery> {
-    let options = if codex {
-        "On request sends an image only if Codex asks. For a faster reply, Send with Enter attaches one image to every question you send with Enter or the arrow."
-    } else {
-        "Enter lets the model request one image per question."
-    };
-    let dialog = prompt(
-        parent,
-        "Start Live screen for 10 minutes?",
-        &format!(
-            "Lookout captures your entire desktop about once a second, including other windows and notifications. Only the latest image is available to {server}.\n\n{options}\n\nCtrl+Enter sends text only. You can stop sharing at any time."
-        ),
-    );
-    dialog.add_button(
-        if codex { "On request" } else { "Start sharing" },
-        ResponseType::Accept,
-    );
-    if codex {
-        dialog.add_button("Send with Enter", ResponseType::Yes);
-    }
-    match response(dialog) {
-        ResponseType::Yes if codex => Some(Delivery::WithQuestion),
-        ResponseType::Accept => Some(Delivery::OnRequest),
-        _ => None,
-    }
-}
-
-fn prompt(parent: &gtk::ApplicationWindow, title: &str, description: &str) -> MessageDialog {
+    recipient: &Recipient,
+) -> Option<StepConsent> {
     let dialog = MessageDialog::new(
         Some(parent),
         DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
         MessageType::Question,
         ButtonsType::None,
-        title,
+        TITLE,
     );
-    dialog.format_secondary_text(Some(description));
+    dialog.format_secondary_text(Some(&description(recipient)));
     dialog.add_button("Cancel", ResponseType::Cancel);
-    dialog
-}
-
-fn response(dialog: MessageDialog) -> ResponseType {
+    dialog.add_button("Ask before each step", ResponseType::Accept);
+    dialog.add_button("Allow all steps", ResponseType::Yes);
     dialog.set_default_response(ResponseType::Cancel);
     let response = dialog.run();
     dialog.close();
-    response
+    choice(response)
+}
+
+fn choice(response: ResponseType) -> Option<StepConsent> {
+    match response {
+        ResponseType::Accept => Some(StepConsent::AskEach),
+        ResponseType::Yes => Some(StepConsent::AllowAll),
+        _ => None,
+    }
+}
+
+fn description(recipient: &Recipient) -> String {
+    let destination = match recipient {
+        Recipient::Codex => "The latest image is sent to OpenAI via Codex with every request, and a new image before each further step of a task.".to_owned(),
+        Recipient::Chat { server } => format!(
+            "The model at {server} can request the latest image, and a new image is sent before each further step of a task."
+        ),
+        Recipient::Local => "Your questions and images stay on this PC.".to_owned(),
+    };
+    format!("{CAPTURE} {destination}\n\n{CHOICE}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_provider_names_where_the_images_go() {
+        let codex = description(&Recipient::Codex);
+        let chat = description(&Recipient::Chat {
+            server: "http://127.0.0.1:11434/v1",
+        });
+        let local = description(&Recipient::Local);
+        assert!(codex.contains("sent to OpenAI via Codex with every request"));
+        assert!(chat.contains("The model at http://127.0.0.1:11434/v1 can request"));
+        assert!(local.contains("stay on this PC"));
+        for text in [codex, chat, local] {
+            assert!(text.starts_with(CAPTURE));
+            assert!(text.ends_with(CHOICE));
+        }
+    }
+
+    #[test]
+    fn only_the_two_start_buttons_start_a_session() {
+        assert_eq!(choice(ResponseType::Accept), Some(StepConsent::AskEach));
+        assert_eq!(choice(ResponseType::Yes), Some(StepConsent::AllowAll));
+        for response in [
+            ResponseType::Cancel,
+            ResponseType::DeleteEvent,
+            ResponseType::None,
+            ResponseType::Reject,
+        ] {
+            assert_eq!(choice(response), None);
+        }
+    }
 }
